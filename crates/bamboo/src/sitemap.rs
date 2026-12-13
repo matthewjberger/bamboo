@@ -3,6 +3,7 @@
 
 use crate::error::Result;
 use crate::parsing::slugify;
+use crate::routes::NOT_FOUND_SLUG;
 use crate::types::Site;
 use crate::xml::escape;
 use std::fs;
@@ -22,22 +23,22 @@ pub fn generate_sitemap(site: &Site, output_dir: &Path) -> Result<()> {
     ));
 
     for page in &site.pages {
-        if page.content.slug == "404" {
+        if page.content.slug == NOT_FOUND_SLUG {
             continue;
         }
         urls.push_str(&format!(
-            "  <url>\n    <loc>{}/{}/</loc>\n  </url>\n",
+            "  <url>\n    <loc>{}{}</loc>\n  </url>\n",
             escaped_base_url,
-            escape(&page.content.slug)
+            escape(&page.content.url)
         ));
     }
 
     for post in &site.posts {
         let lastmod = post.date.format("%Y-%m-%d").to_string();
         urls.push_str(&format!(
-            "  <url>\n    <loc>{}/posts/{}/</loc>\n    <lastmod>{}</lastmod>\n  </url>\n",
+            "  <url>\n    <loc>{}{}</loc>\n    <lastmod>{}</lastmod>\n  </url>\n",
             escaped_base_url,
-            escape(&post.content.slug),
+            escape(&post.content.url),
             lastmod
         ));
     }
@@ -77,10 +78,9 @@ pub fn generate_sitemap(site: &Site, output_dir: &Path) -> Result<()> {
 
         for item in &collection.items {
             urls.push_str(&format!(
-                "  <url>\n    <loc>{}/{}/{}/</loc>\n  </url>\n",
+                "  <url>\n    <loc>{}{}</loc>\n  </url>\n",
                 escaped_base_url,
-                escape(name),
-                escape(&item.content.slug)
+                escape(&item.content.url)
             ));
         }
     }

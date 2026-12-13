@@ -13,7 +13,7 @@ pub fn generate_rss(site: &Site, output_dir: &Path) -> Result<()> {
 
     let mut items = String::new();
     for post in &site.posts {
-        let post_url = format!("{}/posts/{}/", base_url, post.content.slug);
+        let post_url = format!("{}{}", base_url, post.content.url);
         let pub_date = post.date.format("%a, %d %b %Y %H:%M:%S +0000").to_string();
         let description = escape(post.content.excerpt.as_deref().unwrap_or(""));
 
@@ -71,7 +71,7 @@ pub fn generate_atom(site: &Site, output_dir: &Path) -> Result<()> {
 
     let mut entries = String::new();
     for post in &site.posts {
-        let post_url = format!("{}/posts/{}/", base_url, post.content.slug);
+        let post_url = format!("{}{}", base_url, post.content.url);
         let summary = post.content.excerpt.as_deref().unwrap_or("");
 
         entries.push_str(&format!(

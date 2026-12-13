@@ -89,16 +89,19 @@ fn write_redirect(output_dir: &Path, redirect_path: &str, target_url: &str) -> R
 pub fn generate_redirects(site: &Site, output_dir: &Path) -> Result<()> {
     let base_url = site.config.base_url.trim_end_matches('/');
 
-    for post in &site.posts {
-        let target_url = format!("{}/posts/{}/", base_url, post.content.slug);
-        for redirect_path in &post.redirect_from {
-            write_redirect(output_dir, redirect_path, &target_url)?;
-        }
-    }
+    let pages = site
+        .home
+        .iter()
+        .chain(&site.pages)
+        .map(|page| (&page.content.url, &page.redirect_from));
+    let posts = site
+        .posts
+        .iter()
+        .map(|post| (&post.content.url, &post.redirect_from));
 
-    for page in &site.pages {
-        let target_url = format!("{}/{}/", base_url, page.content.slug);
-        for redirect_path in &page.redirect_from {
+    for (url, redirect_from) in pages.chain(posts) {
+        let target_url = format!("{base_url}{url}");
+        for redirect_path in redirect_from {
             write_redirect(output_dir, redirect_path, &target_url)?;
         }
     }
@@ -213,6 +216,29 @@ mod tests {
 
         let redirect_file = output_dir.path().join("old-page").join("index.html");
         assert!(redirect_file.exists());
+    }
+
+    #[test]
+    fn test_redirect_targets_the_permalink() {
+        let mut site = minimal_site();
+        site.pages.push(Page {
+            content: Content {
+                slug: "about".to_string(),
+                url: "/about-me/".to_string(),
+                path: PathBuf::from("about-me/index.html"),
+                ..Content::default()
+            },
+            draft: false,
+            redirect_from: vec!["/old-about/".to_string()],
+        });
+
+        let output_dir = tempfile::TempDir::new().unwrap();
+        generate_redirects(&site, output_dir.path()).unwrap();
+
+        let content =
+            std::fs::read_to_string(output_dir.path().join("old-about").join("index.html"))
+                .unwrap();
+        assert!(content.contains("https://example.com/about-me/"));
     }
 
     #[test]

@@ -187,6 +187,8 @@ Your content here...
 | `redirect_from` | array | posts, pages | Old URLs that redirect to this content |
 | `math` | bool | all | Enable LaTeX math for this page (when not globally enabled) |
 
+A field from this table with the wrong type stops the build with an error, for example `draft = "yes"` or `weight = 1.5`. `weight` must be a whole number that fits in 32 bits. Other fields are passed to templates as they are. If the name of another field is close to a field in this table, for example `permalnk` or `Title`, the build prints a warning.
+
 ### Date from Filename
 
 Posts can embed dates in filenames: `2024-01-15-hello-world.md` extracts date `2024-01-15` and slug `hello-world`.
@@ -201,6 +203,17 @@ Pages can be organized in subdirectories. Use `_index.md` for directory index pa
 
 - `content/docs/_index.md` → `/docs/`
 - `content/docs/getting-started.md` → `/docs/getting-started/`
+
+`content/404.md` becomes `404.html`. Two content files with the same URL are an error, also when a `permalink` causes the conflict.
+
+### Internal Links
+
+Link to another content file by its path below `content/`, and bamboo writes the URL of that file, including its `permalink`:
+
+- `[About](@/about.md)` becomes an absolute link with the base URL. A `#fragment` or `?query` after the path is kept.
+- `{{</* ref "about.md" */>}}` becomes the URL path. The shortcode also accepts the path without `.md`, or only the file name when no other content file has that name.
+
+A link to a file that is not part of the build is an error. This includes a draft when `--drafts` is not given.
 
 ## Shortcodes
 

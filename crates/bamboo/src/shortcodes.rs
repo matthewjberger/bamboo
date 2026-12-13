@@ -13,13 +13,15 @@ use tera::Tera;
 use crate::builtin_theme;
 use crate::error::{BambooError, IoContext, Result};
 use crate::parsing::MarkdownRenderer;
+use crate::routes::ContentLinks;
+use std::sync::Arc;
 
 /// Expands `{{< ... >}}` inline and `{{% ... %}}` block shortcodes found in
 /// markdown content by rendering Tera templates from either the built-in
 /// set or user-supplied directories.
 pub struct ShortcodeProcessor {
     tera: Tera,
-    ref_registry: HashMap<String, String>,
+    links: Arc<ContentLinks>,
     base_url: String,
 }
 
@@ -51,15 +53,13 @@ impl ShortcodeProcessor {
 
         Ok(Self {
             tera,
-            ref_registry: HashMap::new(),
+            links: Arc::default(),
             base_url: String::new(),
         })
     }
 
-    /// Replaces the `ref` resolution table used by `{{< ref "path.md" >}}`
-    /// with the given map from source-path to resolved URL.
-    pub fn set_ref_registry(&mut self, registry: HashMap<String, String>) {
-        self.ref_registry = registry;
+    pub(crate) fn set_links(&mut self, links: Arc<ContentLinks>) {
+        self.links = links;
     }
 
     /// Sets the site base URL that shortcode templates can read from their
@@ -226,11 +226,7 @@ impl ShortcodeProcessor {
                     message: "ref shortcode requires a path argument".to_string(),
                 })?;
 
-            let url = self.ref_registry.get(reference.as_str()).ok_or_else(|| {
-                BambooError::BrokenReference {
-                    reference: reference.clone(),
-                }
-            })?;
+            let url = self.links.resolve_reference(reference)?;
 
             output.push_str(url);
             return Ok(&after_open[close_position + 3..]);
@@ -290,7 +286,7 @@ impl ShortcodeProcessor {
 
         let body_raw = &after_opening_tag[..closing_position];
         let body_processed = self.process(body_raw.trim(), renderer)?;
-        let body_rendered = renderer.render(&body_processed);
+        let body_rendered = renderer.render(&body_processed)?;
 
         let template_name = format!("shortcodes/{}.html", name);
         let mut context = tera::Context::new();
@@ -696,9 +692,9 @@ mod tests {
     #[test]
     fn test_ref_shortcode_positional() {
         let mut processor = processor();
-        let mut registry = HashMap::new();
-        registry.insert("about.md".to_string(), "/about/".to_string());
-        processor.set_ref_registry(registry);
+        let mut links = ContentLinks::default();
+        links.insert(std::path::Path::new("about.md"), "/about/");
+        processor.set_links(Arc::new(links));
 
         let input = r#"[About]({{< ref "about.md" >}})"#;
         let result = processor.process(input, &renderer()).unwrap();
@@ -708,9 +704,9 @@ mod tests {
     #[test]
     fn test_ref_shortcode_with_path_key() {
         let mut processor = processor();
-        let mut registry = HashMap::new();
-        registry.insert("posts/hello.md".to_string(), "/posts/hello/".to_string());
-        processor.set_ref_registry(registry);
+        let mut links = ContentLinks::default();
+        links.insert(std::path::Path::new("posts/hello.md"), "/posts/hello/");
+        processor.set_links(Arc::new(links));
 
         let input = r#"{{< ref path="posts/hello.md" >}}"#;
         let result = processor.process(input, &renderer()).unwrap();

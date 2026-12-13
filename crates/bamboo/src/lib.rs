@@ -38,15 +38,16 @@ pub(crate) mod builtin_theme;
 pub mod cache;
 pub mod error;
 pub mod feeds;
+pub(crate) mod fields;
 pub mod images;
 pub mod links;
 pub mod parsing;
 pub mod redirects;
+pub(crate) mod routes;
 pub mod search;
 pub mod shortcodes;
 pub mod site;
 pub(crate) mod site_data;
-pub(crate) mod site_refs;
 pub mod sitemap;
 pub(crate) mod taxonomy;
 pub mod theme;
@@ -60,6 +61,7 @@ pub use cache::{
     resolve_targets, save_cache, should_render,
 };
 pub use error::{BambooError, IoContext, Result};
+pub use fields::ContentWarning;
 pub use links::{LinkWarning, validate_internal_links};
 pub use parsing::{
     MarkdownRenderer, RenderedMarkdown, extract_excerpt, extract_frontmatter,

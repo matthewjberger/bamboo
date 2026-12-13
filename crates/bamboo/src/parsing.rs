@@ -4,12 +4,14 @@
 //! time, and excerpt generation.
 
 use crate::error::{BambooError, Result};
+use crate::routes::ContentLinks;
 use crate::types::{Frontmatter, TocEntry};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Color, Theme, ThemeSet};
 use syntect::html::{IncludeBackground, append_highlighted_html_for_styled_line};
@@ -23,6 +25,7 @@ pub struct MarkdownRenderer {
     theme_set: ThemeSet,
     theme_name: String,
     base_url: String,
+    links: Arc<ContentLinks>,
 }
 
 impl Default for MarkdownRenderer {
@@ -49,6 +52,7 @@ impl MarkdownRenderer {
             theme_set: ThemeSet::load_defaults(),
             theme_name: "base16-ocean.dark".to_string(),
             base_url: String::new(),
+            links: Arc::default(),
         }
     }
 
@@ -66,18 +70,24 @@ impl MarkdownRenderer {
             theme_set,
             theme_name: theme_name.to_string(),
             base_url: String::new(),
+            links: Arc::default(),
         })
     }
 
-    /// Sets the site base URL used to resolve Zola-style `@/path/to/file.md`
-    /// internal links into absolute permalinks.
+    /// Sets the site base URL that resolved `@/path/to/file.md` links are
+    /// prefixed with.
     pub fn set_base_url(&mut self, base_url: &str) {
         self.base_url = base_url.trim_end_matches('/').to_string();
     }
 
+    pub(crate) fn set_links(&mut self, links: Arc<ContentLinks>) {
+        self.links = links;
+    }
+
     /// Renders `content` as markdown and collects heading information for
-    /// the table of contents.
-    pub fn render(&self, content: &str) -> RenderedMarkdown {
+    /// the table of contents. Returns [`BambooError::BrokenReference`] for an
+    /// `@/path.md` link that names no content file in the build.
+    pub fn render(&self, content: &str) -> Result<RenderedMarkdown> {
         let mut options = Options::empty();
         options.insert(Options::ENABLE_TABLES);
         options.insert(Options::ENABLE_FOOTNOTES);
@@ -93,7 +103,7 @@ impl MarkdownRenderer {
         let mut code_block: Option<PendingCodeBlock> = None;
 
         for event in Parser::new_ext(content, options) {
-            let event = self.rewrite_internal_link(event);
+            let event = self.rewrite_internal_link(event)?;
             match event {
                 Event::Start(Tag::Heading {
                     level,
@@ -167,11 +177,11 @@ impl MarkdownRenderer {
         let mut html = String::with_capacity(content.len() * 2);
         pulldown_cmark::html::push_html(&mut html, events.into_iter());
 
-        RenderedMarkdown { html, toc }
+        Ok(RenderedMarkdown { html, toc })
     }
 
-    fn rewrite_internal_link<'a>(&self, event: Event<'a>) -> Event<'a> {
-        match event {
+    fn rewrite_internal_link<'a>(&self, event: Event<'a>) -> Result<Event<'a>> {
+        Ok(match event {
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -179,7 +189,7 @@ impl MarkdownRenderer {
                 id,
             }) => Event::Start(Tag::Link {
                 link_type,
-                dest_url: self.resolve_internal_link(dest_url),
+                dest_url: self.resolve_internal_link(dest_url)?,
                 title,
                 id,
             }),
@@ -190,33 +200,27 @@ impl MarkdownRenderer {
                 id,
             }) => Event::Start(Tag::Image {
                 link_type,
-                dest_url: self.resolve_internal_link(dest_url),
+                dest_url: self.resolve_internal_link(dest_url)?,
                 title,
                 id,
             }),
             other => other,
-        }
+        })
     }
 
-    fn resolve_internal_link<'a>(&self, dest_url: CowStr<'a>) -> CowStr<'a> {
+    fn resolve_internal_link<'a>(&self, dest_url: CowStr<'a>) -> Result<CowStr<'a>> {
         let Some(rest) = dest_url.strip_prefix("@/") else {
-            return dest_url;
+            return Ok(dest_url);
         };
         let (path_part, suffix) = match rest.find(['#', '?']) {
             Some(index) => (&rest[..index], &rest[index..]),
             None => (rest, ""),
         };
         if !path_part.ends_with(".md") {
-            return dest_url;
+            return Ok(dest_url);
         }
-        let url_path = content_path_to_url_path(path_part);
-        let base = self.base_url.trim_end_matches('/');
-        let target = if url_path.is_empty() {
-            format!("{base}/")
-        } else {
-            format!("{base}/{url_path}/")
-        };
-        CowStr::from(format!("{target}{suffix}"))
+        let url = self.links.resolve_path(path_part)?;
+        Ok(CowStr::from(format!("{}{url}{suffix}", self.base_url)))
     }
 }
 
@@ -290,34 +294,6 @@ fn unique_heading_id(base_id: String, used_heading_ids: &HashSet<String>) -> Str
             return candidate;
         }
         suffix += 1;
-    }
-}
-
-fn content_path_to_url_path(path_part: &str) -> String {
-    let normalized = path_part.replace('\\', "/");
-    let mut segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-    let Some(filename) = segments.pop() else {
-        return String::new();
-    };
-    let directories = segments;
-
-    if filename == "_index.md" {
-        return directories.join("/");
-    }
-
-    if directories.first() == Some(&"posts") {
-        let post_slug = parse_date_from_filename(filename)
-            .map(|(_, slug)| slug)
-            .unwrap_or_else(|| filename.strip_suffix(".md").unwrap_or(filename).to_string());
-        return format!("posts/{post_slug}");
-    }
-
-    let file_slug = filename.strip_suffix(".md").unwrap_or(filename).to_string();
-
-    if directories.is_empty() {
-        file_slug
-    } else {
-        format!("{}/{}", directories.join("/"), file_slug)
     }
 }
 
@@ -902,19 +878,38 @@ mod tests {
     use std::path::PathBuf;
 
     fn render(input: &str) -> RenderedMarkdown {
-        MarkdownRenderer::new().render(input)
+        MarkdownRenderer::new().render(input).unwrap()
     }
 
-    fn render_with_base_url(input: &str, base_url: &str) -> RenderedMarkdown {
+    fn renderer_with_links(base_url: &str) -> MarkdownRenderer {
+        let mut links = ContentLinks::default();
+        links.insert(
+            Path::new("posts/2026-05-22-breakout-as-plain-data-power-ups.md"),
+            "/posts/breakout-as-plain-data-power-ups/",
+        );
+        links.insert(
+            Path::new("posts/2023/2023-04-01-old-post.md"),
+            "/posts/old-post/",
+        );
+        links.insert(Path::new("about.md"), "/about-me/");
+        links.insert(
+            Path::new("guides/2026-01-01-intro.md"),
+            "/guides/2026-01-01-intro/",
+        );
         let mut renderer = MarkdownRenderer::new();
         renderer.set_base_url(base_url);
-        renderer.render(input)
+        renderer.set_links(Arc::new(links));
+        renderer
+    }
+
+    fn render_with_links(input: &str, base_url: &str) -> RenderedMarkdown {
+        renderer_with_links(base_url).render(input).unwrap()
     }
 
     #[test]
     fn test_internal_post_link_resolves_with_base_url() {
         let input = "see [part 2](@/posts/2026-05-22-breakout-as-plain-data-power-ups.md) for more";
-        let output = render_with_base_url(input, "https://matthewberger.dev/articles");
+        let output = render_with_links(input, "https://matthewberger.dev/articles");
         assert!(output.html.contains(
             "href=\"https://matthewberger.dev/articles/posts/breakout-as-plain-data-power-ups/\""
         ));
@@ -922,30 +917,25 @@ mod tests {
     }
 
     #[test]
-    fn test_internal_post_link_preserves_fragment() {
-        let input = "[anchor](@/posts/2026-04-07-build-your-own-ecs-archetype-storage.md#storage)";
-        let output = render_with_base_url(input, "https://example.com");
-        assert!(output.html.contains(
-            "href=\"https://example.com/posts/build-your-own-ecs-archetype-storage/#storage\""
-        ));
-    }
-
-    #[test]
-    fn test_internal_nested_post_link_uses_post_url() {
-        let input = "[old](@/posts/2023/2023-04-01-old-post.md)";
-        let output = render_with_base_url(input, "https://example.com");
+    fn test_internal_link_preserves_fragment() {
+        let input = "[anchor](@/posts/2023/2023-04-01-old-post.md#storage)";
+        let output = render_with_links(input, "https://example.com");
         assert!(
             output
                 .html
-                .contains("href=\"https://example.com/posts/old-post/\"")
+                .contains("href=\"https://example.com/posts/old-post/#storage\"")
         );
     }
 
     #[test]
-    fn test_internal_page_link_keeps_directory_without_date_strip() {
+    fn test_internal_link_uses_the_url_from_the_link_table() {
         let input = "[about](@/about.md) and [nested](@/guides/2026-01-01-intro.md)";
-        let output = render_with_base_url(input, "https://example.com");
-        assert!(output.html.contains("href=\"https://example.com/about/\""));
+        let output = render_with_links(input, "https://example.com");
+        assert!(
+            output
+                .html
+                .contains("href=\"https://example.com/about-me/\"")
+        );
         assert!(
             output
                 .html
@@ -954,9 +944,15 @@ mod tests {
     }
 
     #[test]
+    fn test_internal_link_to_missing_file_is_an_error() {
+        let result = renderer_with_links("https://example.com").render("[gone](@/gone.md)");
+        assert!(matches!(result, Err(BambooError::BrokenReference { .. })));
+    }
+
+    #[test]
     fn test_external_and_non_markdown_links_unchanged() {
         let input = "[gh](https://github.com/x) and [css](/style.css) and [rel](../other/)";
-        let output = render_with_base_url(input, "https://example.com");
+        let output = render_with_links(input, "https://example.com");
         assert!(output.html.contains("href=\"https://github.com/x\""));
         assert!(output.html.contains("href=\"/style.css\""));
         assert!(output.html.contains("href=\"../other/\""));
@@ -1159,7 +1155,10 @@ mod tests {
         let content = "---\ntitle: Test\n---\n\nContent with --- dashes";
         let path = PathBuf::from("test.md");
         let (fm, body) = extract_frontmatter(content, &path).unwrap();
-        assert_eq!(fm.get_string("title"), Some("Test".to_string()));
+        assert_eq!(
+            fm.raw.get("title"),
+            Some(&Value::String("Test".to_string()))
+        );
         assert!(body.contains("---"));
     }
 
@@ -1168,7 +1167,10 @@ mod tests {
         let content = "+++\ntitle = \"Test\"\n+++\n\nBody content";
         let path = PathBuf::from("test.md");
         let (fm, body) = extract_frontmatter(content, &path).unwrap();
-        assert_eq!(fm.get_string("title"), Some("Test".to_string()));
+        assert_eq!(
+            fm.raw.get("title"),
+            Some(&Value::String("Test".to_string()))
+        );
         assert_eq!(body, "Body content");
     }
 

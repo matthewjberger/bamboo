@@ -166,9 +166,12 @@ pub struct TocEntry {
 /// Typically accessed through the containing [`Page`], [`Post`], or
 /// [`CollectionItem`], which flatten its fields into themselves via
 /// `#[serde(flatten)]`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Content {
-    /// URL slug (filename stem, or `slug` frontmatter override).
+    /// Slug from the file path: the path below `content/` without the
+    /// extension for pages, the file name without the date prefix for
+    /// posts, and the path below the collection directory for collection
+    /// items. A `permalink` changes [`Content::url`], not the slug.
     pub slug: String,
     /// Display title (frontmatter `title`, filename fallback).
     pub title: String,
@@ -196,8 +199,9 @@ pub struct Content {
     /// Heading-based table of contents, in source order.
     #[serde(default)]
     pub toc: Vec<TocEntry>,
-    /// Resolved URL path of this content within the site (e.g.
-    /// `/posts/hello/`).
+    /// URL path of this content within the site, without the base URL
+    /// (e.g. `/posts/hello/`). It includes the `permalink` frontmatter
+    /// override. Feeds, the sitemap, redirects and internal links all use it.
     #[serde(default)]
     pub url: String,
     /// Custom excerpt or auto-derived first paragraph. `None` when there is

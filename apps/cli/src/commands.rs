@@ -272,10 +272,6 @@ fn load_site(
     }
 
     let mut shortcode_dirs = Vec::new();
-    let site_shortcodes = input.join("templates").join("shortcodes");
-    if site_shortcodes.is_dir() {
-        shortcode_dirs.push(site_shortcodes);
-    }
     if let Some(theme_path) = theme_directory(theme) {
         let theme_shortcodes = theme_path.join("templates").join("shortcodes");
         if theme_shortcodes.is_dir() {
@@ -286,11 +282,19 @@ fn load_site(
             builder = builder.theme_templates_dir(&theme_templates);
         }
     }
+    let site_shortcodes = input.join("templates").join("shortcodes");
+    if site_shortcodes.is_dir() {
+        shortcode_dirs.push(site_shortcodes);
+    }
     if !shortcode_dirs.is_empty() {
         builder = builder.shortcode_dirs(&shortcode_dirs)?;
     }
 
-    Ok(builder.build()?)
+    let site = builder.build()?;
+    for warning in builder.warnings() {
+        eprintln!("warning: {warning}");
+    }
+    Ok(site)
 }
 
 pub async fn serve_site(

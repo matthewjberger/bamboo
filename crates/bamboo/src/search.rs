@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::routes::NOT_FOUND_SLUG;
 use crate::types::Site;
 
 /// One entry in the generated `search-index.json`. Consumed by the Fuse.js
@@ -138,12 +139,13 @@ fn truncate_content(content: &str, max_chars: usize) -> String {
 /// Writes `search-index.json` into `output_dir`, containing one
 /// [`SearchEntry`] per page and post.
 pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
+    let base_url = site.config.base_url.trim_end_matches('/');
     let mut entries: Vec<SearchEntry> = Vec::new();
 
     if let Some(ref home) = site.home {
         entries.push(SearchEntry {
             title: home.content.title.clone(),
-            url: home.content.url.clone(),
+            url: format!("{base_url}{}", home.content.url),
             tags: Vec::new(),
             date: String::new(),
             excerpt: String::new(),
@@ -157,7 +159,7 @@ pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
     for post in &site.posts {
         entries.push(SearchEntry {
             title: post.content.title.clone(),
-            url: post.content.url.clone(),
+            url: format!("{base_url}{}", post.content.url),
             tags: post.tags.clone(),
             date: post.date.format("%Y-%m-%d").to_string(),
             excerpt: post.content.excerpt.clone().unwrap_or_default(),
@@ -169,12 +171,12 @@ pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
     }
 
     for page in &site.pages {
-        if page.content.slug == "404" {
+        if page.content.slug == NOT_FOUND_SLUG {
             continue;
         }
         entries.push(SearchEntry {
             title: page.content.title.clone(),
-            url: page.content.url.clone(),
+            url: format!("{base_url}{}", page.content.url),
             tags: Vec::new(),
             date: String::new(),
             excerpt: String::new(),
@@ -185,11 +187,16 @@ pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
         });
     }
 
-    for collection in site.collections.values() {
+    let mut collection_names: Vec<&String> = site.collections.keys().collect();
+    collection_names.sort();
+    for collection in collection_names
+        .into_iter()
+        .map(|name| &site.collections[name])
+    {
         for item in &collection.items {
             entries.push(SearchEntry {
                 title: item.content.title.clone(),
-                url: item.content.url.clone(),
+                url: format!("{base_url}{}", item.content.url),
                 tags: Vec::new(),
                 date: String::new(),
                 excerpt: String::new(),
@@ -295,8 +302,25 @@ mod tests {
 
         let index_path = output_dir.path().join("search-index.json");
         assert!(index_path.exists());
-        let content = std::fs::read_to_string(index_path).unwrap();
+        let content = std::fs::read_to_string(&index_path).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
         assert!(entries.is_empty());
+
+        let mut site = site;
+        site.config.base_url = "https://example.com/blog".to_string();
+        site.pages.push(Page {
+            content: Content {
+                slug: "about".to_string(),
+                title: "About".to_string(),
+                url: "/about-me/".to_string(),
+                ..Content::default()
+            },
+            draft: false,
+            redirect_from: Vec::new(),
+        });
+        generate_search_index(&site, output_dir.path()).unwrap();
+        let content = std::fs::read_to_string(&index_path).unwrap();
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
+        assert_eq!(entries[0]["url"], "https://example.com/blog/about-me/");
     }
 }

@@ -147,21 +147,43 @@ pub enum BambooError {
         message: String,
     },
 
-    /// A `{{< ref "..." >}}` shortcode references a page that doesn't exist.
-    #[error("Broken reference '{{{{< ref \"{reference}\" >}}}}': no page found matching that path")]
+    /// A `{{< ref "..." >}}` shortcode or an `@/path.md` link names a
+    /// content file that is not part of the build.
+    #[error("Broken internal link '{reference}': no content file in the build matches it")]
     BrokenReference {
-        /// The reference string as written in the shortcode.
+        /// The reference as written in the content.
         reference: String,
     },
 
+    /// A `{{< ref "..." >}}` shortcode names a file by its file name, and
+    /// more than one content file has that name.
+    #[error(
+        "Ambiguous internal link '{reference}': more than one content file has that name, use the path from content/"
+    )]
+    AmbiguousReference {
+        /// The reference as written in the content.
+        reference: String,
+    },
+
+    /// A frontmatter field that bamboo reads has the wrong type.
+    #[error("Frontmatter field '{field}' in {path} must be {expected}")]
+    InvalidField {
+        /// Name of the field.
+        field: String,
+        /// Description of the expected type.
+        expected: String,
+        /// Path of the content file.
+        path: PathBuf,
+    },
+
     /// Two content files resolved to the same output URL.
-    #[error("Duplicate slug '{slug}' in {path} conflicts with {existing_path}")]
-    DuplicatePage {
-        /// The conflicting slug.
-        slug: String,
+    #[error("Two content files have the URL '{url}': {path} and {existing_path}")]
+    DuplicateUrl {
+        /// The URL both files resolve to.
+        url: String,
         /// Path of the file being processed.
         path: PathBuf,
-        /// Path of the file that already claimed the slug.
+        /// Path of the file that already claimed the URL.
         existing_path: PathBuf,
     },
 }

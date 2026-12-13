@@ -1,40 +1,58 @@
 //! Site assembly: loads `bamboo.toml`, walks the content directory, parses
-//! frontmatter, expands shortcodes, and produces an in-memory [`Site`] tree
-//! ready to hand to the [`theme`](crate::theme) renderer.
+//! frontmatter, computes the URL of every content file, expands shortcodes,
+//! and produces an in-memory [`Site`] tree ready to hand to the
+//! [`theme`](crate::theme) renderer.
 
 use crate::error::{BambooError, IoContext, Result};
+use crate::fields::{ContentWarning, KnownFields};
 use crate::parsing::{
-    MarkdownRenderer, RenderedMarkdown, extract_excerpt, extract_frontmatter, parse_content_date,
-    parse_date_from_filename, preprocess_math, reading_time, word_count,
+    MarkdownRenderer, extract_excerpt, extract_frontmatter, parse_content_date, preprocess_math,
+    reading_time, word_count,
+};
+use crate::routes::{
+    COLLECTION_MARKER_FILE, ContentLinks, HOME_SLUG, POSTS_DIRECTORY, Route, SECTION_INDEX_FILE,
+    SourceKind, collection_item_slug, page_slug, post_slug_and_date, route, title_fallback,
 };
 use crate::search::strip_html_tags;
 use crate::shortcodes::ShortcodeProcessor;
 use crate::site_data::{collect_assets, load_data};
-use crate::site_refs::build_ref_registry;
 use crate::types::{
     Collection, CollectionItem, Content, Frontmatter, Page, Post, Site, SiteConfig,
-    TaxonomyDefinition,
 };
+use chrono::{DateTime, Utc};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use walkdir::WalkDir;
 
 const EXCERPT_LENGTH: usize = 200;
 
-struct SourceFile {
-    frontmatter: Frontmatter,
-    raw_content: String,
-    rendered: RenderedMarkdown,
+struct SourcePath {
+    path: PathBuf,
+    relative: PathBuf,
+    kind: SourceKind,
 }
 
-struct ContentInput {
-    slug: String,
+struct Source {
+    path: PathBuf,
+    relative: PathBuf,
+    kind: SourceKind,
+    frontmatter: Frontmatter,
+    raw_content: String,
+    fields: KnownFields,
+    route: Route,
     title: String,
-    source: SourceFile,
-    output_path: PathBuf,
-    url: String,
+    date: Option<DateTime<Utc>>,
+}
+
+#[derive(Default)]
+struct LoadedContent {
+    home: Option<Page>,
+    pages: Vec<Page>,
+    posts: Vec<Post>,
+    collections: HashMap<String, Collection>,
 }
 
 /// Builder for loading a bamboo site from disk. Reads `bamboo.toml`, walks
@@ -60,6 +78,7 @@ pub struct SiteBuilder {
     renderer: Option<MarkdownRenderer>,
     math_enabled: bool,
     theme_templates_dir: Option<PathBuf>,
+    warnings: Vec<ContentWarning>,
 }
 
 impl SiteBuilder {
@@ -79,6 +98,7 @@ impl SiteBuilder {
             renderer: None,
             math_enabled: false,
             theme_templates_dir: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -96,9 +116,11 @@ impl SiteBuilder {
         self
     }
 
-    /// Registers additional directories to scan for custom shortcode
-    /// templates. The site's own `templates/shortcodes/` and the theme's
-    /// shortcodes are still loaded automatically.
+    /// Sets the directories to scan for custom shortcode templates, in
+    /// place of the default. A template in a later directory replaces a
+    /// template with the same name in an earlier one, and every directory
+    /// replaces the built-in shortcodes. Without this call, the builder
+    /// scans the site's own `templates/shortcodes/`.
     pub fn shortcode_dirs(mut self, dirs: &[PathBuf]) -> Result<Self> {
         self.shortcode_processor = Some(ShortcodeProcessor::new(dirs)?);
         Ok(self)
@@ -113,9 +135,16 @@ impl SiteBuilder {
         }
     }
 
+    /// Problems found in content files by the last [`SiteBuilder::build`]
+    /// that do not stop the build, sorted by path.
+    pub fn warnings(&self) -> &[ContentWarning] {
+        &self.warnings
+    }
+
     /// Loads the site and returns a fully-populated [`Site`]. Consumes no
     /// fields so the same builder can be reused for incremental rebuilds.
     pub fn build(&mut self) -> Result<Site> {
+        self.warnings.clear();
         let mut config = self.load_config()?;
 
         if let Some(ref url) = self.base_url_override {
@@ -124,7 +153,6 @@ impl SiteBuilder {
 
         let mut renderer = MarkdownRenderer::with_theme(&config.syntax_theme)?;
         renderer.set_base_url(&config.base_url);
-        self.renderer = Some(renderer);
         self.math_enabled = config.math;
 
         if self.shortcode_processor.is_none() {
@@ -137,12 +165,11 @@ impl SiteBuilder {
         }
 
         let content_dir = self.input_dir.join("content");
-        let reserved_dirs = if content_dir.exists() {
-            self.find_reserved_dirs(&content_dir)?
-        } else {
-            Vec::new()
-        };
-        let ref_registry = build_ref_registry(&self.input_dir, &reserved_dirs)?;
+        let sources = self.read_sources(&content_dir, &config)?;
+        let links = Arc::new(build_links(&sources)?);
+        renderer.set_links(Arc::clone(&links));
+        self.renderer = Some(renderer);
+
         if let Some(ref mut processor) = self.shortcode_processor {
             processor.register_builtin_default_partials()?;
             if let Some(ref theme_templates) = self.theme_templates_dir {
@@ -152,24 +179,21 @@ impl SiteBuilder {
             if site_templates.is_dir() {
                 processor.register_partials_from_directory(&site_templates)?;
             }
-            processor.set_ref_registry(ref_registry);
+            processor.set_links(links);
             processor.set_base_url(&config.base_url);
         }
 
-        let (home, mut pages) = self.load_pages(&content_dir, &reserved_dirs)?;
-        let posts = self.load_posts(&content_dir, &config.taxonomies)?;
-        let mut collections = self.load_collections(&reserved_dirs)?;
+        let mut loaded = self.render_sources(sources)?;
         let data = load_data(&self.input_dir)?;
         let assets = collect_assets(&self.input_dir)?;
 
-        pages.sort_by(|a, b| {
+        loaded.pages.sort_by(|a, b| {
             a.content
                 .weight
                 .cmp(&b.content.weight)
                 .then_with(|| a.content.slug.cmp(&b.content.slug))
         });
-
-        for collection in collections.values_mut() {
+        for collection in loaded.collections.values_mut() {
             collection.items.sort_by(|a, b| {
                 a.content
                     .weight
@@ -177,13 +201,16 @@ impl SiteBuilder {
                     .then_with(|| a.content.slug.cmp(&b.content.slug))
             });
         }
+        loaded
+            .posts
+            .sort_by_key(|post| std::cmp::Reverse(post.date));
 
         Ok(Site {
             config,
-            home,
-            pages,
-            posts,
-            collections,
+            home: loaded.home,
+            pages: loaded.pages,
+            posts: loaded.posts,
+            collections: loaded.collections,
             data,
             assets,
         })
@@ -209,90 +236,128 @@ impl SiteBuilder {
         Ok(config)
     }
 
-    fn load_pages(
-        &self,
-        content_dir: &Path,
-        reserved_dirs: &[PathBuf],
-    ) -> Result<(Option<Page>, Vec<Page>)> {
-        let mut home = None;
-
+    fn read_sources(&mut self, content_dir: &Path, config: &SiteConfig) -> Result<Vec<Source>> {
         if !content_dir.exists() {
-            return Ok((home, Vec::new()));
+            return Ok(Vec::new());
         }
 
-        let file_entries = markdown_files(content_dir, reserved_dirs, true);
+        let source_paths = discover_sources(content_dir)?;
+        let no_taxonomies: Vec<String> = Vec::new();
+        let post_taxonomies: Vec<String> = config.taxonomies.keys().cloned().collect();
 
-        let parsed_pages: Vec<(Page, PathBuf, PathBuf)> = file_entries
+        let read: Vec<(Source, Vec<ContentWarning>)> = source_paths
             .into_par_iter()
-            .map(|(path, relative)| {
-                let page = self.parse_page(&path, &relative)?;
-                Ok((page, path, relative))
+            .map(|source_path| {
+                let taxonomy_names = match source_path.kind {
+                    SourceKind::Post => &post_taxonomies,
+                    _ => &no_taxonomies,
+                };
+                read_source(source_path, taxonomy_names)
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut pages = Vec::new();
-        let mut seen_slugs: HashMap<String, PathBuf> = HashMap::new();
-
-        for (page, path, relative) in parsed_pages {
-            if page.draft && !self.include_drafts {
+        let mut sources = Vec::with_capacity(read.len());
+        for (source, warnings) in read {
+            self.warnings.extend(warnings);
+            if source.fields.draft && !self.include_drafts {
                 continue;
             }
-
-            if page.content.slug == "index"
-                && relative
-                    .parent()
-                    .map(|parent| parent == Path::new(""))
-                    .unwrap_or(true)
-            {
-                home = Some(page);
-            } else {
-                claim_slug(&mut seen_slugs, &page.content.slug, path)?;
-                pages.push(page);
-            }
+            sources.push(source);
         }
-
-        Ok((home, pages))
+        self.warnings.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(sources)
     }
 
-    fn find_reserved_dirs(&self, content_dir: &Path) -> Result<Vec<PathBuf>> {
-        let mut reserved = vec![content_dir.join("posts")];
+    fn render_sources(&self, sources: Vec<Source>) -> Result<LoadedContent> {
+        let rendered: Vec<(SourceKind, Content, Source)> = sources
+            .into_par_iter()
+            .map(|mut source| {
+                let content = self.build_content(&mut source)?;
+                Ok((source.kind.clone(), content, source))
+            })
+            .collect::<Result<Vec<_>>>()?;
 
-        for entry in WalkDir::new(content_dir)
-            .min_depth(1)
-            .max_depth(1)
-            .into_iter()
-        {
-            let entry = entry.map_err(|error| BambooError::WalkDir {
-                path: content_dir.to_path_buf(),
-                message: error.to_string(),
-            })?;
-            let path = entry.path();
-            if path.is_dir() && path.join("_collection.toml").exists() {
-                reserved.push(path.to_path_buf());
+        let mut loaded = LoadedContent::default();
+        for (kind, content, source) in rendered {
+            let Source { fields, date, .. } = source;
+            match kind {
+                SourceKind::Page => {
+                    let page = Page {
+                        content,
+                        draft: fields.draft,
+                        redirect_from: fields.redirect_from,
+                    };
+                    if page.content.slug == HOME_SLUG {
+                        loaded.home = Some(page);
+                    } else {
+                        loaded.pages.push(page);
+                    }
+                }
+                SourceKind::Post => {
+                    let taxonomies_map = fields.taxonomies;
+                    let tags = taxonomies_map.get("tags").cloned().unwrap_or_default();
+                    let categories = taxonomies_map
+                        .get("categories")
+                        .cloned()
+                        .unwrap_or_default();
+                    loaded.posts.push(Post {
+                        content,
+                        date: date.unwrap_or_default(),
+                        draft: fields.draft,
+                        tags,
+                        categories,
+                        taxonomies_map,
+                        redirect_from: fields.redirect_from,
+                    });
+                }
+                SourceKind::CollectionItem { collection } => {
+                    loaded
+                        .collections
+                        .entry(collection.clone())
+                        .or_insert_with(|| Collection {
+                            name: collection,
+                            items: Vec::new(),
+                        })
+                        .items
+                        .push(CollectionItem { content });
+                }
             }
         }
-
-        Ok(reserved)
+        Ok(loaded)
     }
 
-    fn read_source(&self, path: &Path, description: &'static str) -> Result<SourceFile> {
-        let file_content = fs::read_to_string(path).io_context(description, path)?;
-        let (frontmatter, raw_content) = extract_frontmatter(&file_content, path)?;
-        let processed_content = self.process_shortcodes(&raw_content)?;
-        let math_processed = if self.should_enable_math(&frontmatter) {
-            preprocess_math(&processed_content)
+    fn build_content(&self, source: &mut Source) -> Result<Content> {
+        let processed = self.process_shortcodes(&source.raw_content)?;
+        let markdown = if self.math_enabled || source.fields.math {
+            preprocess_math(&processed)
         } else {
-            processed_content
+            processed
         };
         let rendered = self
             .renderer
             .as_ref()
             .expect("renderer must be initialized before rendering markdown")
-            .render(&math_processed);
-        Ok(SourceFile {
-            frontmatter,
-            raw_content,
-            rendered,
+            .render(&markdown)?;
+
+        let excerpt = source
+            .fields
+            .excerpt
+            .clone()
+            .or_else(|| extract_excerpt(&source.raw_content, EXCERPT_LENGTH));
+        let words = word_count(&strip_html_tags(&rendered.html));
+        Ok(Content {
+            slug: source.route.slug.clone(),
+            title: std::mem::take(&mut source.title),
+            html: rendered.html,
+            frontmatter: std::mem::take(&mut source.frontmatter),
+            path: source.route.output_path.clone(),
+            template: source.fields.template.clone(),
+            weight: source.fields.weight,
+            word_count: words,
+            reading_time: reading_time(words),
+            toc: rendered.toc,
+            url: source.route.url.clone(),
+            excerpt,
         })
     }
 
@@ -305,334 +370,179 @@ impl SiteBuilder {
             Ok(content.to_string())
         }
     }
+}
 
-    fn should_enable_math(&self, frontmatter: &Frontmatter) -> bool {
-        self.math_enabled || frontmatter.get_bool("math").unwrap_or(false)
-    }
+fn read_source(
+    source_path: SourcePath,
+    taxonomy_names: &[String],
+) -> Result<(Source, Vec<ContentWarning>)> {
+    let SourcePath {
+        path,
+        relative,
+        kind,
+    } = source_path;
+    let file_content = fs::read_to_string(&path).io_context("reading content", &path)?;
+    let (frontmatter, raw_content) = extract_frontmatter(&file_content, &path)?;
+    let (fields, warnings) = KnownFields::read(&frontmatter, &path, taxonomy_names)?;
 
-    fn apply_permalink(frontmatter: &Frontmatter, url: &mut String, output_path: &mut PathBuf) {
-        if let Some(permalink) = frontmatter.get_string("permalink") {
-            let clean = permalink.trim_matches('/');
-            if clean.is_empty() {
-                *url = "/".to_string();
-                *output_path = PathBuf::from("index.html");
-            } else {
-                *url = format!("/{}/", clean);
-                *output_path = PathBuf::from(clean).join("index.html");
-            }
-        }
-    }
-
-    fn build_content(input: ContentInput) -> Content {
-        let SourceFile {
-            frontmatter,
-            raw_content,
-            rendered,
-        } = input.source;
-        let mut url = input.url;
-        let mut output_path = input.output_path;
-        Self::apply_permalink(&frontmatter, &mut url, &mut output_path);
-
-        let excerpt = frontmatter
-            .get_string("excerpt")
-            .or_else(|| extract_excerpt(&raw_content, EXCERPT_LENGTH));
-        let plain_text = strip_html_tags(&rendered.html);
-        let words = word_count(&plain_text);
-        let template = frontmatter.get_string("template");
-        let weight = frontmatter.get_i64("weight").unwrap_or(0) as i32;
-        Content {
-            slug: input.slug,
-            title: input.title,
-            html: rendered.html,
-            frontmatter,
-            path: output_path,
-            template,
-            weight,
-            word_count: words,
-            reading_time: reading_time(words),
-            toc: rendered.toc,
-            url,
-            excerpt,
-        }
-    }
-
-    fn parse_page(&self, path: &Path, relative: &Path) -> Result<Page> {
-        let source = self.read_source(path, "reading page")?;
-
-        let file_slug = match file_stem(path).as_str() {
-            "_index" => "index".to_string(),
-            stem => stem.to_string(),
-        };
-        let relative_dir = relative.parent().unwrap_or(Path::new(""));
-        let slug = if relative_dir == Path::new("") {
-            file_slug.clone()
-        } else {
-            let dir_part = relative_dir.to_string_lossy().replace('\\', "/");
-            if file_slug == "index" {
-                dir_part
-            } else {
-                format!("{}/{}", dir_part, file_slug)
-            }
-        };
-
-        let title = source
-            .frontmatter
-            .get_string("title")
-            .unwrap_or_else(|| file_slug.clone());
-        let draft = source.frontmatter.get_bool("draft").unwrap_or(false);
-        let redirect_from = source
-            .frontmatter
-            .get_array("redirect_from")
-            .unwrap_or_default();
-
-        let (output_path, url) = if slug == "index" {
-            (PathBuf::from("index.html"), "/".to_string())
-        } else {
-            (
-                PathBuf::from(&slug).join("index.html"),
-                format!("/{}/", slug),
-            )
-        };
-
-        let content = Self::build_content(ContentInput {
-            slug,
-            title,
-            source,
-            output_path,
-            url,
-        });
-
-        Ok(Page {
-            content,
-            draft,
-            redirect_from,
-        })
-    }
-
-    fn load_posts(
-        &self,
-        content_dir: &Path,
-        taxonomy_definitions: &HashMap<String, TaxonomyDefinition>,
-    ) -> Result<Vec<Post>> {
-        let posts_dir = content_dir.join("posts");
-
-        if !posts_dir.exists() {
-            return Ok(Vec::new());
-        }
-
-        let file_entries = markdown_files(&posts_dir, &[], false);
-
-        let parsed_posts: Vec<(Post, PathBuf)> = file_entries
-            .into_par_iter()
-            .map(|(path, _)| {
-                let post = self.parse_post(&path, taxonomy_definitions)?;
-                Ok((post, path))
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        let mut posts = Vec::new();
-        let mut seen_slugs: HashMap<String, PathBuf> = HashMap::new();
-        for (post, path) in parsed_posts {
-            if post.draft && !self.include_drafts {
-                continue;
-            }
-            claim_slug(&mut seen_slugs, &post.content.slug, path)?;
-            posts.push(post);
-        }
-
-        posts.sort_by_key(|post| std::cmp::Reverse(post.date));
-
-        Ok(posts)
-    }
-
-    fn parse_post(
-        &self,
-        path: &Path,
-        taxonomy_definitions: &HashMap<String, TaxonomyDefinition>,
-    ) -> Result<Post> {
-        let source = self.read_source(path, "reading post")?;
-        let frontmatter = &source.frontmatter;
-        let stem = file_stem(path);
-
-        let (date_text, slug) = if let Some((date, slug)) = parse_date_from_filename(&stem) {
-            (date, slug)
-        } else {
-            if !frontmatter.raw.contains_key("date") {
+    let (slug, date) = match &kind {
+        SourceKind::Page => (page_slug(&relative), None),
+        SourceKind::Post => {
+            let (slug, filename_date) = post_slug_and_date(&relative);
+            let Some(date_text) = filename_date.or_else(|| fields.date.clone()) else {
                 return Err(BambooError::MissingField {
                     field: "date".to_string(),
-                    path: path.to_path_buf(),
+                    path,
                 });
-            }
-            let date_text =
-                frontmatter
-                    .get_string("date")
-                    .ok_or_else(|| BambooError::InvalidDate {
-                        path: path.to_path_buf(),
-                    })?;
-            (date_text, stem.clone())
-        };
-
-        let date = parse_content_date(&date_text).ok_or_else(|| BambooError::InvalidDate {
-            path: path.to_path_buf(),
-        })?;
-
-        let title = frontmatter
-            .get_string("title")
-            .unwrap_or_else(|| slug.clone());
-        let draft = frontmatter.get_bool("draft").unwrap_or(false);
-        let redirect_from = frontmatter.get_array("redirect_from").unwrap_or_default();
-
-        let mut taxonomies_map: HashMap<String, Vec<String>> = HashMap::new();
-        for taxonomy_name in taxonomy_definitions.keys() {
-            if let Some(terms) = frontmatter.get_array(taxonomy_name) {
-                taxonomies_map.insert(taxonomy_name.clone(), terms);
-            }
-        }
-
-        let tags = taxonomies_map.get("tags").cloned().unwrap_or_default();
-        let categories = taxonomies_map
-            .get("categories")
-            .cloned()
-            .unwrap_or_default();
-
-        let output_path = PathBuf::from("posts").join(&slug).join("index.html");
-        let url = format!("/posts/{}/", slug);
-
-        let content = Self::build_content(ContentInput {
-            slug,
-            title,
-            source,
-            output_path,
-            url,
-        });
-
-        Ok(Post {
-            content,
-            date,
-            draft,
-            tags,
-            categories,
-            taxonomies_map,
-            redirect_from,
-        })
-    }
-
-    fn load_collections(&self, reserved_dirs: &[PathBuf]) -> Result<HashMap<String, Collection>> {
-        let mut collections = HashMap::new();
-
-        for directory in reserved_dirs {
-            if !directory.join("_collection.toml").exists() {
-                continue;
-            }
-            let Some(name) = directory.file_name().map(|name| name.to_string_lossy()) else {
-                continue;
             };
-            if name == "posts" {
-                continue;
-            }
-            let collection = self.load_collection(directory, &name)?;
-            collections.insert(name.to_string(), collection);
+            let date = parse_content_date(&date_text)
+                .ok_or_else(|| BambooError::InvalidDate { path: path.clone() })?;
+            (slug, Some(date))
         }
+        SourceKind::CollectionItem { collection } => {
+            let within_collection = relative.strip_prefix(collection).unwrap_or(&relative);
+            (collection_item_slug(within_collection), None)
+        }
+    };
 
-        Ok(collections)
-    }
+    let title = fields.title.clone().unwrap_or_else(|| match kind {
+        SourceKind::Post => slug.clone(),
+        _ => title_fallback(&relative),
+    });
+    let route = route(&kind, slug, fields.permalink.as_deref());
 
-    fn load_collection(&self, dir: &Path, name: &str) -> Result<Collection> {
-        let items: Vec<CollectionItem> = markdown_files(dir, &[], false)
-            .into_par_iter()
-            .map(|(path, relative)| self.parse_collection_item(&path, name, &relative))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(Collection {
-            name: name.to_string(),
-            items,
-        })
-    }
-
-    fn parse_collection_item(
-        &self,
-        path: &Path,
-        collection_name: &str,
-        relative: &Path,
-    ) -> Result<CollectionItem> {
-        let source = self.read_source(path, "reading collection item")?;
-
-        let file_slug = file_stem(path);
-        let relative_dir = relative.parent().unwrap_or(Path::new(""));
-        let slug = if relative_dir == Path::new("") {
-            file_slug.clone()
-        } else {
-            let dir_part = relative_dir.to_string_lossy().replace('\\', "/");
-            format!("{}/{}", dir_part, file_slug)
-        };
-
-        let title = source
-            .frontmatter
-            .get_string("title")
-            .unwrap_or_else(|| file_slug.clone());
-
-        let output_path = PathBuf::from(collection_name)
-            .join(&slug)
-            .join("index.html");
-        let url = format!("/{}/{}/", collection_name, slug);
-
-        let content = Self::build_content(ContentInput {
-            slug,
+    Ok((
+        Source {
+            path,
+            relative,
+            kind,
+            frontmatter,
+            raw_content,
+            fields,
+            route,
             title,
-            source,
-            output_path,
-            url,
-        });
+            date,
+        },
+        warnings,
+    ))
+}
 
-        Ok(CollectionItem { content })
+fn build_links(sources: &[Source]) -> Result<ContentLinks> {
+    let mut links = ContentLinks::default();
+    let mut claimed_urls: HashMap<&str, &Path> = HashMap::new();
+    for source in sources {
+        if let Some(existing_path) = claimed_urls.insert(&source.route.url, &source.path) {
+            return Err(BambooError::DuplicateUrl {
+                url: source.route.url.clone(),
+                path: source.path.clone(),
+                existing_path: existing_path.to_path_buf(),
+            });
+        }
+        links.insert(&source.relative, &source.route.url);
     }
+    Ok(links)
+}
+
+fn discover_sources(content_dir: &Path) -> Result<Vec<SourcePath>> {
+    let posts_dir = content_dir.join(POSTS_DIRECTORY);
+    let collection_names = collection_names(content_dir)?;
+
+    let mut skip_dirs = vec![posts_dir.clone()];
+    skip_dirs.extend(collection_names.iter().map(|name| content_dir.join(name)));
+
+    let mut sources: Vec<SourcePath> = markdown_files(content_dir, content_dir, &skip_dirs, true)?
+        .into_iter()
+        .map(|(path, relative)| SourcePath {
+            path,
+            relative,
+            kind: SourceKind::Page,
+        })
+        .collect();
+
+    if posts_dir.is_dir() {
+        sources.extend(
+            markdown_files(&posts_dir, content_dir, &[], false)?
+                .into_iter()
+                .map(|(path, relative)| SourcePath {
+                    path,
+                    relative,
+                    kind: SourceKind::Post,
+                }),
+        );
+    }
+
+    for name in collection_names {
+        let files = markdown_files(&content_dir.join(&name), content_dir, &[], false)?;
+        sources.extend(files.into_iter().map(|(path, relative)| SourcePath {
+            path,
+            relative,
+            kind: SourceKind::CollectionItem {
+                collection: name.clone(),
+            },
+        }));
+    }
+
+    Ok(sources)
+}
+
+fn collection_names(content_dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in WalkDir::new(content_dir).min_depth(1).max_depth(1) {
+        let entry = entry.map_err(|error| BambooError::WalkDir {
+            path: content_dir.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        let path = entry.path();
+        if !path.is_dir() || !path.join(COLLECTION_MARKER_FILE).exists() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name != POSTS_DIRECTORY {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn markdown_files(
     root: &Path,
+    relative_to: &Path,
     skip_dirs: &[PathBuf],
     keep_section_index: bool,
-) -> Vec<(PathBuf, PathBuf)> {
-    let mut entries: Vec<(PathBuf, PathBuf)> = WalkDir::new(root)
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut entries = Vec::new();
+    let walker = WalkDir::new(root)
         .min_depth(1)
         .into_iter()
         .filter_entry(|entry| {
             !(entry.file_type().is_dir() && skip_dirs.iter().any(|skip| skip == entry.path()))
-        })
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if !entry.file_type().is_file() || path.extension()? != "md" {
-                return None;
-            }
-            let filename = path.file_name()?.to_string_lossy();
-            if filename.starts_with('_') && !(keep_section_index && filename == "_index.md") {
-                return None;
-            }
-            let relative = path.strip_prefix(root).ok()?.to_path_buf();
-            Some((path.to_path_buf(), relative))
-        })
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    entries
-}
-
-fn file_stem(path: &Path) -> String {
-    path.file_stem()
-        .map(|stem| stem.to_string_lossy().to_string())
-        .unwrap_or_default()
-}
-
-fn claim_slug(seen_slugs: &mut HashMap<String, PathBuf>, slug: &str, path: PathBuf) -> Result<()> {
-    if let Some(existing_path) = seen_slugs.get(slug) {
-        return Err(BambooError::DuplicatePage {
-            slug: slug.to_string(),
-            path,
-            existing_path: existing_path.clone(),
         });
+    for entry in walker {
+        let entry = entry.map_err(|error| BambooError::WalkDir {
+            path: root.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        let path = entry.path();
+        if !entry.file_type().is_file()
+            || path.extension().is_none_or(|extension| extension != "md")
+        {
+            continue;
+        }
+        let filename = entry.file_name().to_string_lossy();
+        if filename.starts_with('_') && !(keep_section_index && filename == SECTION_INDEX_FILE) {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(relative_to)
+            .map_err(|_| BambooError::InvalidPath {
+                path: path.to_path_buf(),
+            })?
+            .to_path_buf();
+        entries.push((path.to_path_buf(), relative));
     }
-    seen_slugs.insert(slug.to_string(), path);
-    Ok(())
+    entries.sort();
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -864,7 +774,7 @@ url = "/"
     }
 
     #[test]
-    fn test_duplicate_page_slugs_error() {
+    fn test_duplicate_page_urls_error() {
         let dir = create_test_site();
         fs::create_dir_all(dir.path().join("content/about")).unwrap();
         fs::write(
@@ -877,7 +787,7 @@ url = "/"
         let result = builder.build();
         assert!(matches!(
             result,
-            Err(BambooError::DuplicatePage { ref slug, .. }) if slug == "about"
+            Err(BambooError::DuplicateUrl { ref url, .. }) if url == "/about/"
         ));
     }
 
@@ -911,7 +821,7 @@ url = "/"
     }
 
     #[test]
-    fn test_duplicate_post_slugs_error() {
+    fn test_duplicate_post_urls_error() {
         let dir = create_test_site();
         fs::create_dir_all(dir.path().join("content/posts/archive")).unwrap();
         fs::write(
@@ -924,7 +834,7 @@ url = "/"
         let result = builder.build();
         assert!(matches!(
             result,
-            Err(BambooError::DuplicatePage { ref slug, .. }) if slug == "hello"
+            Err(BambooError::DuplicateUrl { ref url, .. }) if url == "/posts/hello/"
         ));
     }
 
@@ -1161,38 +1071,161 @@ url = "/"
         );
     }
 
+    fn build_with_page(name: &str, body: &str) -> Result<Site> {
+        let dir = create_test_site();
+        fs::write(dir.path().join("content").join(name), body).unwrap();
+        SiteBuilder::new(dir.path()).build()
+    }
+
+    fn page_html<'a>(site: &'a Site, slug: &str) -> &'a str {
+        &site
+            .pages
+            .iter()
+            .find(|page| page.content.slug == slug)
+            .unwrap()
+            .content
+            .html
+    }
+
     #[test]
-    fn test_ref_registry_resolves_permalinks() {
+    fn test_links_use_the_permalink_of_the_target() {
         let dir = create_test_site();
         fs::write(
             dir.path().join("content/about.md"),
             "+++\ntitle = \"About\"\npermalink = \"/about-me/\"\n+++\n\nAbout page",
         )
         .unwrap();
-
-        let builder = SiteBuilder::new(dir.path());
-        let content_dir = dir.path().join("content");
-        let reserved = builder.find_reserved_dirs(&content_dir).unwrap();
-        let registry = build_ref_registry(dir.path(), &reserved).unwrap();
-
-        assert_eq!(registry.get("about.md").unwrap(), "/about-me/");
-        assert_eq!(registry.get("about").unwrap(), "/about-me/");
-    }
-
-    #[test]
-    fn test_ref_registry_resolves_post_permalinks() {
-        let dir = create_test_site();
         fs::write(
             dir.path().join("content/posts/2024-01-15-hello.md"),
             "+++\ntitle = \"Hello\"\npermalink = \"/blog/hello/\"\n+++\n\nHello!",
         )
         .unwrap();
+        fs::write(
+            dir.path().join("content/links.md"),
+            "[a](@/about.md) [b]({{< ref \"about\" >}}) [c]({{< ref \"2024-01-15-hello.md\" >}}) [d](@/posts/2024-01-15-hello.md#top)",
+        )
+        .unwrap();
 
-        let builder = SiteBuilder::new(dir.path());
-        let content_dir = dir.path().join("content");
-        let reserved = builder.find_reserved_dirs(&content_dir).unwrap();
-        let registry = build_ref_registry(dir.path(), &reserved).unwrap();
+        let site = SiteBuilder::new(dir.path()).build().unwrap();
+        let html = page_html(&site, "links");
+        assert!(html.contains("href=\"https://example.com/about-me/\""));
+        assert!(html.contains("href=\"/about-me/\""));
+        assert!(html.contains("href=\"/blog/hello/\""));
+        assert!(html.contains("href=\"https://example.com/blog/hello/#top\""));
+    }
 
-        assert_eq!(registry.get("2024-01-15-hello.md").unwrap(), "/blog/hello/");
+    #[test]
+    fn test_links_to_collection_items_and_section_index() {
+        let dir = create_test_site();
+        fs::create_dir_all(dir.path().join("content/docs/setup")).unwrap();
+        fs::create_dir_all(dir.path().join("content/guides")).unwrap();
+        fs::write(dir.path().join("content/docs/_collection.toml"), "").unwrap();
+        fs::write(dir.path().join("content/docs/setup/install.md"), "Install").unwrap();
+        fs::write(dir.path().join("content/guides/_index.md"), "Guides").unwrap();
+        fs::write(
+            dir.path().join("content/links.md"),
+            "[a](@/docs/setup/install.md) [b](@/guides/_index.md) [c](@/_index.md)",
+        )
+        .unwrap();
+
+        let site = SiteBuilder::new(dir.path()).build().unwrap();
+        let html = page_html(&site, "links");
+        assert!(html.contains("href=\"https://example.com/docs/setup/install/\""));
+        assert!(html.contains("href=\"https://example.com/guides/\""));
+        assert!(html.contains("href=\"https://example.com/\""));
+    }
+
+    #[test]
+    fn test_link_to_missing_file_is_an_error() {
+        let result = build_with_page("links.md", "[gone](@/gone.md)");
+        assert!(matches!(
+            result,
+            Err(BambooError::BrokenReference { ref reference }) if reference == "gone.md"
+        ));
+    }
+
+    #[test]
+    fn test_link_to_excluded_draft_is_an_error() {
+        let dir = create_test_site();
+        fs::write(
+            dir.path().join("content/secret.md"),
+            "+++\ndraft = true\n+++\n\nSecret",
+        )
+        .unwrap();
+        fs::write(dir.path().join("content/links.md"), "[s](@/secret.md)").unwrap();
+
+        let result = SiteBuilder::new(dir.path()).build();
+        assert!(matches!(result, Err(BambooError::BrokenReference { .. })));
+        let site = SiteBuilder::new(dir.path())
+            .include_drafts(true)
+            .build()
+            .unwrap();
+        assert!(page_html(&site, "links").contains("href=\"https://example.com/secret/\""));
+    }
+
+    #[test]
+    fn test_permalink_that_takes_another_url_is_an_error() {
+        let result = build_with_page(
+            "moved.md",
+            "+++\npermalink = \"/posts/hello/\"\n+++\n\nMoved",
+        );
+        assert!(matches!(
+            result,
+            Err(BambooError::DuplicateUrl { ref url, .. }) if url == "/posts/hello/"
+        ));
+    }
+
+    #[test]
+    fn test_not_found_page_route() {
+        let site = build_with_page("404.md", "+++\ntitle = \"Missing\"\n+++\n\nGone").unwrap();
+        let page = site
+            .pages
+            .iter()
+            .find(|page| page.content.slug == "404")
+            .unwrap();
+        assert_eq!(page.content.url, "/404.html");
+        assert_eq!(page.content.path, PathBuf::from("404.html"));
+    }
+
+    #[test]
+    fn test_frontmatter_type_errors_stop_the_build() {
+        let result = build_with_page("typed.md", "+++\ndraft = \"yes\"\n+++\n\nBody");
+        assert!(matches!(
+            result,
+            Err(BambooError::InvalidField { ref field, .. }) if field == "draft"
+        ));
+        let result = build_with_page("typed.md", "+++\nweight = 1.5\n+++\n\nBody");
+        assert!(matches!(
+            result,
+            Err(BambooError::InvalidField { ref field, .. }) if field == "weight"
+        ));
+    }
+
+    #[test]
+    fn test_near_miss_frontmatter_fields_are_warnings() {
+        let dir = create_test_site();
+        fs::write(
+            dir.path().join("content/posts/2024-02-01-typo.md"),
+            "+++\ntitle = \"Typo\"\ntag = [\"x\"]\npermlink = \"/x/\"\n+++\n\nBody",
+        )
+        .unwrap();
+        let mut builder = SiteBuilder::new(dir.path());
+        builder.build().unwrap();
+        let messages: Vec<String> = builder
+            .warnings()
+            .iter()
+            .map(|warning| warning.message.clone())
+            .collect();
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("did you mean 'permalink'"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("did you mean 'tags'"))
+        );
     }
 }
