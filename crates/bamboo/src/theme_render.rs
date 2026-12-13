@@ -114,6 +114,10 @@ pub(crate) fn insert_pagination(
     total_pages: usize,
 ) {
     scoped.insert("current_page", &page_number);
+    scoped.insert(
+        "current_page_url",
+        &pagination_url(base_url, prefix, page_number),
+    );
     scoped.insert("total_pages", &total_pages);
     if page_number > 1 {
         scoped.insert(
@@ -269,8 +273,11 @@ pub(crate) fn render_not_found(tera: &Tera, site: &Site, base: &Context) -> Resu
     Ok((NOT_FOUND_FILE.to_string(), rendered))
 }
 
-pub(crate) fn render_search(tera: &Tera, base: &Context) -> Result<RenderedFile> {
-    let rendered = ScopedContext::new(base.clone()).render(tera, SEARCH_TEMPLATE)?;
+pub(crate) fn render_search(tera: &Tera, site: &Site, base: &Context) -> Result<RenderedFile> {
+    let mut scoped = ScopedContext::new(base.clone());
+    let base_url = site.config.base_url.trim_end_matches('/');
+    scoped.insert("current_page_url", &format!("{base_url}/search/"));
+    let rendered = scoped.render(tera, SEARCH_TEMPLATE)?;
     Ok((format!("search/{INDEX_FILE}"), rendered))
 }
 

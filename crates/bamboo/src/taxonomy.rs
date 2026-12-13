@@ -129,8 +129,10 @@ fn render_taxonomy(
         .collect();
     taxonomy_items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.slug.cmp(&b.slug)));
 
+    let base_url = site.config.base_url.trim_end_matches('/');
     let mut scoped = ScopedContext::new(base.clone());
     scoped.insert(taxonomy_name.to_string(), &taxonomy_items);
+    scoped.insert("current_page_url", &format!("{base_url}/{taxonomy_name}/"));
     scoped.insert("taxonomy_items", &taxonomy_items);
     scoped.insert("taxonomy_name", taxonomy_name);
     let mut rendered = vec![(
@@ -138,7 +140,6 @@ fn render_taxonomy(
         scoped.render(tera, &templates.index_template)?,
     )];
 
-    let base_url = site.config.base_url.trim_end_matches('/');
     let posts_per_page = site.config.posts_per_page;
     let pages: Vec<(&String, &Term, usize, usize)> = terms
         .iter()

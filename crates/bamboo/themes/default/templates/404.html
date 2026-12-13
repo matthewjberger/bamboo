@@ -2,6 +2,10 @@
 
 {% block title %}Page Not Found | {{ site.config.title }}{% endblock %}
 
+{% block canonical %}
+    <meta name="robots" content="noindex">
+{% endblock %}
+
 {% block content %}
 <div class="max-w-3xl mx-auto text-center py-20">
     <h1 class="text-6xl font-bold text-gray-900 dark:text-white mb-4">404</h1>

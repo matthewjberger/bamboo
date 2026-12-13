@@ -168,7 +168,7 @@ impl ThemeEngine {
             .chain(taxonomies?)
             .chain([
                 render_not_found(tera, site, &base)?,
-                render_search(tera, &base)?,
+                render_search(tera, site, &base)?,
             ])
         {
             output.insert_text(path, html);
@@ -480,6 +480,38 @@ mod tests {
 
         assert!(output_dir.path().join("page/2/index.html").exists());
         assert!(output_dir.path().join("page/3/index.html").exists());
+    }
+
+    #[test]
+    fn test_every_page_has_its_own_canonical_url() {
+        let mut site = crate::test_support::site();
+        site.config.posts_per_page = 1;
+        site.posts
+            .push(crate::test_support::post("first", &["rust"], &[]));
+        site.posts
+            .push(crate::test_support::post("second", &["rust"], &[]));
+
+        let output_dir = write_site(&site);
+        let read = |path: &str| std::fs::read_to_string(output_dir.path().join(path)).unwrap();
+        let canonical = |url: &str| format!("<link rel=\"canonical\" href=\"{url}\">");
+
+        for (path, url) in [
+            ("index.html", "https://example.com/"),
+            ("page/2/index.html", "https://example.com/page/2/"),
+            ("posts/first/index.html", "https://example.com/posts/first/"),
+            ("tags/index.html", "https://example.com/tags/"),
+            ("tags/rust/index.html", "https://example.com/tags/rust/"),
+            (
+                "tags/rust/page/2/index.html",
+                "https://example.com/tags/rust/page/2/",
+            ),
+            ("search/index.html", "https://example.com/search/"),
+        ] {
+            assert!(read(path).contains(&canonical(url)), "{path} lacks {url}");
+        }
+        let not_found = read("404.html");
+        assert!(!not_found.contains("rel=\"canonical\""));
+        assert!(not_found.contains("<meta name=\"robots\" content=\"noindex\">"));
     }
 
     #[test]

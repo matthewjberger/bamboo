@@ -310,6 +310,7 @@ Bamboo uses [Tera 2](https://keats.github.io/tera/) for templating. Templates li
 | `posts` | Posts for current page (first `posts_per_page`) |
 | `home` / `page` | Home page content (from `_index.md`) |
 | `current_page` | Current page number |
+| `current_page_url` | Full URL of the current listing page. The search page and taxonomy pages also receive it |
 | `total_pages` | Total number of pages |
 | `next_page_url` | URL to next page (if exists) |
 
@@ -351,6 +352,7 @@ Bamboo uses [Tera 2](https://keats.github.io/tera/) for templating. Templates li
 | `tag_slug` / `category_slug` | URL slug |
 | `posts` | Posts with this tag/category (paginated) |
 | `current_page`, `total_pages` | Pagination info |
+| `current_page_url` | Full URL of the current page |
 | `prev_page_url`, `next_page_url` | Pagination links |
 
 **Collection templates (`collection.html`, `collection_item.html`):**

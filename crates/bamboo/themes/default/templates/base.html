@@ -86,19 +86,19 @@
         {%- set meta_title = post.title ~ " | " ~ site.config.title -%}
         {%- set meta_description = post.excerpt | default(value=site.config.description | default(value="")) -%}
         {%- set meta_type = "article" -%}
-        {%- set meta_url = site.config.base_url ~ "/posts/" ~ post.slug ~ "/" -%}
+        {%- set meta_url = site.config.base_url ~ post.url -%}
         {%- set meta_image = post.frontmatter.extra?.image | default(value=site.config.extra.og_image | default(value="")) -%}
     {%- elif page is defined and page.slug != "index" -%}
         {%- set meta_title = page.title ~ " | " ~ site.config.title -%}
         {%- set meta_description = page.frontmatter.extra?.description | default(value=site.config.description | default(value="")) -%}
         {%- set meta_type = "website" -%}
-        {%- set meta_url = site.config.base_url ~ "/" ~ page.slug ~ "/" -%}
+        {%- set meta_url = site.config.base_url ~ page.url -%}
         {%- set meta_image = page.frontmatter.extra?.image | default(value=site.config.extra.og_image | default(value="")) -%}
     {%- else -%}
         {%- set meta_title = site.config.title -%}
         {%- set meta_description = site.config.description | default(value="") -%}
         {%- set meta_type = "website" -%}
-        {%- set meta_url = site.config.base_url -%}
+        {%- set meta_url = current_page_url | default(value=site.config.base_url ~ "/") -%}
         {%- set meta_image = site.config.extra.og_image | default(value="") -%}
     {%- endif -%}
     {%- if meta_image == "" and site.config.extra.author_profile -%}
@@ -111,7 +111,6 @@
     <meta property="og:title" content="{{ meta_title }}">
     <meta property="og:description" content="{{ meta_description }}">
     <meta property="og:type" content="{{ meta_type }}">
-    <meta property="og:url" content="{{ meta_url | safe }}">
     <meta property="og:site_name" content="{{ site.config.title }}">
     {% if meta_image %}<meta property="og:image" content="{{ meta_image | safe }}">{% endif %}
     <meta name="twitter:card" content="{% if meta_image %}summary_large_image{% else %}summary{% endif %}">
@@ -119,7 +118,10 @@
     <meta name="twitter:description" content="{{ meta_description }}">
     {% if meta_image %}<meta name="twitter:image" content="{{ meta_image | safe }}">{% endif %}
     {% if site.config.extra.twitter_handle %}<meta name="twitter:site" content="{{ site.config.extra.twitter_handle }}">{% endif %}
+    {%- block canonical %}
+    <meta property="og:url" content="{{ meta_url | safe }}">
     <link rel="canonical" href="{{ meta_url | safe }}">
+    {%- endblock %}
 
     <link rel="alternate" type="application/rss+xml" title="{{ site.config.title }} RSS" href="{{ site.config.base_url | safe }}/rss.xml">
     <link rel="alternate" type="application/atom+xml" title="{{ site.config.title }} Atom" href="{{ site.config.base_url | safe }}/atom.xml">
