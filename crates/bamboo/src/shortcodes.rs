@@ -567,19 +567,15 @@ fn find_next_code_fence(content: &str) -> Option<usize> {
 fn find_closing_code_fence(content: &str, fence_marker: &str) -> Option<usize> {
     let mut search_from = 0;
     while search_from < content.len() {
-        if let Some(position) = content[search_from..].find(fence_marker) {
-            let absolute = search_from + position;
-            if absolute == 0 || content.as_bytes()[absolute - 1] == b'\n' {
-                let after_marker = &content[absolute + fence_marker.len()..];
-                let rest_of_line = after_marker.split('\n').next().unwrap_or("");
-                if rest_of_line.trim().is_empty() {
-                    return Some(absolute);
-                }
+        let absolute = search_from + content[search_from..].find(fence_marker)?;
+        if absolute == 0 || content.as_bytes()[absolute - 1] == b'\n' {
+            let after_marker = &content[absolute + fence_marker.len()..];
+            let rest_of_line = after_marker.split('\n').next().unwrap_or("");
+            if rest_of_line.trim().is_empty() {
+                return Some(absolute);
             }
-            search_from = absolute + fence_marker.len();
-        } else {
-            return None;
         }
+        search_from = absolute + fence_marker.len();
     }
     None
 }

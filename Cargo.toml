@@ -1,3 +1,6 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/*", "apps/*"]
+
+[workspace.package]
+rust-version = "1.100"

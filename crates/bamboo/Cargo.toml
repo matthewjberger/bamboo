@@ -2,10 +2,10 @@
 name = "bamboo-ssg"
 version = "0.5.10"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "A fast static site generator written in Rust"
 repository = "https://github.com/matthewjberger/bamboo"
-homepage = "https://github.com/matthewjberger/bamboo"
 readme = "../../README.md"
 keywords = ["static-site", "markdown", "blog", "tera", "ssg"]
 categories = ["command-line-utilities", "web-programming"]

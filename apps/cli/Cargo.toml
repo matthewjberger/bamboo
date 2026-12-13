@@ -2,10 +2,10 @@
 name = "bamboo-cli"
 version = "0.5.10"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "CLI for the Bamboo static site generator"
 repository = "https://github.com/matthewjberger/bamboo"
-homepage = "https://github.com/matthewjberger/bamboo"
 readme = "../../README.md"
 keywords = ["static-site", "markdown", "blog", "cli", "ssg"]
 categories = ["command-line-utilities", "web-programming"]
