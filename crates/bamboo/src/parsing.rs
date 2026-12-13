@@ -811,13 +811,22 @@ fn parse_yaml_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, St
     let frontmatter_str = &rest[..end_index];
     let body = &rest[end_index + 3..];
 
-    let raw: HashMap<String, Value> =
-        serde_yml::from_str(frontmatter_str).map_err(|error| BambooError::YamlParse {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        })?;
+    let raw: HashMap<String, Value> = parse_yaml(frontmatter_str, path)?;
 
     Ok((Frontmatter { raw }, body.trim().to_string()))
+}
+
+pub(crate) fn parse_yaml<T: serde::de::DeserializeOwned>(content: &str, path: &Path) -> Result<T> {
+    let options = serde_saphyr::options! {
+        strict_booleans: true,
+        leading_zero_numbers_as_strings: true,
+        allow_numeric_underscores: false,
+        with_snippet: false,
+    };
+    serde_saphyr::from_str_with_options(content, options).map_err(|error| BambooError::YamlParse {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
 }
 
 fn find_closing_delimiter(content: &str, delimiter: &str) -> Option<usize> {
@@ -1157,6 +1166,28 @@ mod tests {
             Some(&Value::String("Test".to_string()))
         );
         assert!(body.contains("---"));
+    }
+
+    #[test]
+    fn test_yaml_uses_core_schema_scalars() {
+        let content =
+            "---\nflag: yes\nswitch: on\nmode: 0755\nbig: 1_000\nhex: 0xFF\nreal: true\n---\nBody";
+        let (frontmatter, _) = extract_frontmatter(content, Path::new("test.md")).unwrap();
+        assert_eq!(frontmatter.raw["flag"], Value::String("yes".to_string()));
+        assert_eq!(frontmatter.raw["switch"], Value::String("on".to_string()));
+        assert_eq!(frontmatter.raw["mode"], Value::String("0755".to_string()));
+        assert_eq!(frontmatter.raw["big"], Value::String("1_000".to_string()));
+        assert_eq!(frontmatter.raw["hex"], serde_json::json!(255));
+        assert_eq!(frontmatter.raw["real"], Value::Bool(true));
+    }
+
+    #[test]
+    fn test_yaml_duplicate_key_is_an_error() {
+        let content = "---\ntitle: One\ntitle: Two\n---\nBody";
+        assert!(matches!(
+            extract_frontmatter(content, Path::new("test.md")),
+            Err(BambooError::YamlParse { .. })
+        ));
     }
 
     #[test]
