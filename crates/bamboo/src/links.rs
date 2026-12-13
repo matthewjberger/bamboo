@@ -1,16 +1,17 @@
-//! Post-build internal link validation: walks the generated HTML and reports
-//! references that resolve nowhere in the output tree.
+//! Internal link validation on the in-memory [`SiteOutput`]: reports
+//! references in HTML files that resolve to no file of the output.
 
+use crate::error::Result;
+use crate::output::{OutputFile, SiteOutput, has_extension};
+use crate::routes::base_path;
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
+use std::path::PathBuf;
 
 /// A single broken-link finding from [`validate_internal_links`].
 pub struct LinkWarning {
-    /// Path of the HTML file containing the offending link.
+    /// Output path of the HTML file containing the offending link.
     pub source: PathBuf,
-    /// The `href` value that couldn't be resolved.
+    /// The `href` value that couldn't be resolved, without the base URL.
     pub href: String,
 }
 
@@ -25,71 +26,48 @@ impl std::fmt::Display for LinkWarning {
     }
 }
 
-/// Walks every HTML file under `output_dir` and returns a list of internal
-/// references that don't resolve to a file inside the output tree. External
-/// links (different host) and fragment-only links (`#anchor`) are skipped.
+/// Checks every HTML file of `output` and returns the internal references
+/// that resolve to no file of the output. External links (another host, or
+/// a path outside the path of `base_url`), special schemes and
+/// fragment-only links (`#anchor`) are skipped.
 ///
 /// `ignore_prefixes` lists path prefixes (e.g. `"/other-project"`) that the
 /// validator should treat as external even when they appear to share the
 /// configured `base_url`. Useful when the site shares a domain with
 /// sibling deployments.
 pub fn validate_internal_links(
-    output_dir: &Path,
+    output: &SiteOutput,
     base_url: &str,
     ignore_prefixes: &[String],
-) -> Vec<LinkWarning> {
+) -> Result<Vec<LinkWarning>> {
     let mut warnings = Vec::new();
-    let mut seen: HashSet<(PathBuf, String)> = HashSet::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     let base_url_trimmed = base_url.trim_end_matches('/');
 
-    for entry in WalkDir::new(output_dir)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-    {
-        let path = entry.path();
-        if !path.is_file() {
+    for (path, file) in output.files() {
+        if !has_extension(path, &["html"]) || matches!(file, OutputFile::Image(_)) {
             continue;
         }
-        if path
-            .extension()
-            .map(|extension| extension != "html")
-            .unwrap_or(true)
-        {
-            continue;
-        }
-
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(_) => continue,
-        };
-
-        let relative = path.strip_prefix(output_dir).unwrap_or(path).to_path_buf();
+        let bytes = output.read_bytes(path)?;
+        let content = String::from_utf8_lossy(&bytes);
 
         for href in extract_hrefs(&content) {
-            let normalized = normalize_href(&href, base_url_trimmed);
-            let normalized = match normalized {
-                Some(normalized) => normalized,
-                None => continue,
+            let Some(normalized) = normalize_href(&href, base_url_trimmed) else {
+                continue;
             };
 
-            let clean = normalized.split('#').next().unwrap_or(normalized);
-            if clean.is_empty() {
+            let clean = normalized.split(['#', '?']).next().unwrap_or(normalized);
+            if clean.is_empty() || is_ignored(clean, ignore_prefixes) {
                 continue;
             }
 
-            if is_ignored(clean, ignore_prefixes) {
+            if !seen.insert((path.clone(), clean.to_string())) {
                 continue;
             }
 
-            let key = (relative.clone(), clean.to_string());
-            if seen.contains(&key) {
-                continue;
-            }
-            seen.insert(key);
-
-            if !link_resolves(output_dir, clean) {
+            if !link_resolves(output, clean) {
                 warnings.push(LinkWarning {
-                    source: relative.clone(),
+                    source: PathBuf::from(path),
                     href: clean.to_string(),
                 });
             }
@@ -98,7 +76,7 @@ pub fn validate_internal_links(
 
     warnings.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.href.cmp(&b.href)));
 
-    warnings
+    Ok(warnings)
 }
 
 fn is_ignored(path: &str, ignore_prefixes: &[String]) -> bool {
@@ -113,6 +91,17 @@ fn is_ignored(path: &str, ignore_prefixes: &[String]) -> bool {
     })
 }
 
+fn strip_site_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(prefix)?;
+    if rest.is_empty() {
+        Some("/")
+    } else if rest.starts_with(['/', '#', '?']) {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 fn normalize_href<'a>(href: &'a str, base_url: &str) -> Option<&'a str> {
     if href.is_empty() || href.starts_with('#') || href.starts_with("//") {
         return None;
@@ -125,38 +114,55 @@ fn normalize_href<'a>(href: &'a str, base_url: &str) -> Option<&'a str> {
         return None;
     }
     if !base_url.is_empty()
-        && let Some(path) = href.strip_prefix(base_url)
-        && (path.is_empty() || path.starts_with('/') || path.starts_with('#'))
+        && let Some(path) = strip_site_prefix(href, base_url)
     {
-        return if path.is_empty() {
-            Some("/")
-        } else {
-            Some(path)
-        };
+        return Some(path);
     }
     if href.starts_with("http://") || href.starts_with("https://") {
         return None;
     }
     if href.starts_with('/') {
-        return Some(href);
+        let base_path = base_path(base_url);
+        if base_path.is_empty() {
+            return Some(href);
+        }
+        return strip_site_prefix(href, base_path);
     }
     None
 }
 
-fn link_resolves(output_dir: &Path, href: &str) -> bool {
-    let clean = href.trim_start_matches('/');
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Some(high) = (bytes[index + 1] as char).to_digit(16)
+            && let Some(low) = (bytes[index + 2] as char).to_digit(16)
+        {
+            decoded.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn link_resolves(output: &SiteOutput, href: &str) -> bool {
+    let decoded = percent_decode(href);
+    let clean = decoded.trim_start_matches('/');
 
     if clean.is_empty() {
-        return output_dir.join("index.html").exists();
+        return output.contains("index.html");
     }
-
-    let direct = output_dir.join(clean);
-    if direct.exists() && direct.is_file() {
+    if output.contains(clean) {
         return true;
     }
-
     let trimmed = clean.trim_end_matches('/');
-    output_dir.join(trimmed).join("index.html").exists()
+    output.contains(&format!("{trimmed}/index.html"))
 }
 
 fn extract_hrefs(html: &str) -> Vec<String> {
@@ -202,7 +208,6 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn test_extract_hrefs_double_quotes() {
@@ -299,146 +304,94 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_link_resolves_root() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
-        assert!(link_resolves(dir.path(), "/"));
+    fn output(files: &[(&str, &str)]) -> SiteOutput {
+        let mut output = SiteOutput::default();
+        for (path, text) in files {
+            output.insert_text(*path, text.to_string());
+        }
+        output
+    }
+
+    fn warnings(files: &[(&str, &str)], base_url: &str, ignore: &[String]) -> Vec<String> {
+        validate_internal_links(&output(files), base_url, ignore)
+            .unwrap()
+            .into_iter()
+            .map(|warning| warning.href)
+            .collect()
     }
 
     #[test]
-    fn test_link_resolves_directory_with_index() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::create_dir_all(dir.path().join("about")).unwrap();
-        fs::write(dir.path().join("about/index.html"), "<html></html>").unwrap();
-        assert!(link_resolves(dir.path(), "/about/"));
-        assert!(link_resolves(dir.path(), "/about"));
+    fn test_link_resolution() {
+        let site = output(&[
+            ("index.html", ""),
+            ("about/index.html", ""),
+            ("style.css", ""),
+            ("files/my report.pdf", ""),
+        ]);
+        assert!(link_resolves(&site, "/"));
+        assert!(link_resolves(&site, "/about/"));
+        assert!(link_resolves(&site, "/about"));
+        assert!(link_resolves(&site, "/style.css"));
+        assert!(link_resolves(&site, "/files/my%20report.pdf"));
+        assert!(!link_resolves(&site, "/nonexistent/"));
     }
 
     #[test]
-    fn test_link_resolves_direct_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(dir.path().join("style.css"), "body {}").unwrap();
-        assert!(link_resolves(dir.path(), "/style.css"));
-    }
-
-    #[test]
-    fn test_link_does_not_resolve() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(dir.path().join("index.html"), "<html></html>").unwrap();
-        assert!(!link_resolves(dir.path(), "/nonexistent/"));
-    }
-
-    #[test]
-    fn test_validate_finds_broken() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="/about/">About</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "", &[]);
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].href, "/about/");
-    }
-
-    #[test]
-    fn test_validate_no_false_positives() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::create_dir_all(dir.path().join("about")).unwrap();
-        fs::write(dir.path().join("about/index.html"), "<html></html>").unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="/about/">About</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "", &[]);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn test_validate_skips_external_links() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="https://other.com">External</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "https://example.com", &[]);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn test_validate_skips_anchor_links() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            "<a href=\"#section\">Section</a>",
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "", &[]);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn test_validate_strips_fragment_before_checking() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::create_dir_all(dir.path().join("about")).unwrap();
-        fs::write(dir.path().join("about/index.html"), "<html></html>").unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="/about/#team">Team</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "", &[]);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn test_validate_deduplicates_per_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="/missing/">A</a><a href="/missing/">B</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "", &[]);
-        assert_eq!(warnings.len(), 1);
+    fn test_validate_finds_broken_and_skips_valid() {
+        let files = [
+            (
+                "index.html",
+                r##"<a href="/about/">A</a><a href="/missing/">B</a><a href="/missing/">C</a><a href="/about/#team">D</a><a href="/about/?tab=1">E</a><a href="#top">F</a><a href="https://other.com">G</a>"##,
+            ),
+            ("about/index.html", ""),
+        ];
+        assert_eq!(
+            warnings(&files, "https://example.com", &[]),
+            vec!["/missing/"]
+        );
     }
 
     #[test]
     fn test_validate_checks_base_url_prefixed_links() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="https://example.com/missing/">Link</a>"#,
-        )
-        .unwrap();
+        let files = [
+            (
+                "index.html",
+                r#"<a href="https://example.com/missing/">A</a><a href="https://example.com/about/">B</a>"#,
+            ),
+            ("about/index.html", ""),
+        ];
+        assert_eq!(
+            warnings(&files, "https://example.com", &[]),
+            vec!["/missing/"]
+        );
+    }
 
-        let warnings = validate_internal_links(dir.path(), "https://example.com", &[]);
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].href, "/missing/");
+    #[test]
+    fn test_validate_with_base_url_path() {
+        let files = [
+            (
+                "index.html",
+                r#"<a href="/blog/about/">A</a><a href="https://example.com/blog/missing/">B</a><a href="/other-site/">C</a><a href="/blog">D</a>"#,
+            ),
+            ("about/index.html", ""),
+        ];
+        assert_eq!(
+            warnings(&files, "https://example.com/blog", &[]),
+            vec!["/missing/"]
+        );
     }
 
     #[test]
     fn test_validate_respects_ignore_prefixes() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="https://example.com/sibling/">Sibling</a><a href="https://example.com/sibling/page">Deep</a><a href="/broken/">Broken</a>"#,
-        )
-        .unwrap();
-
+        let files = [(
+            "index.html",
+            r#"<a href="https://example.com/sibling/">S</a><a href="https://example.com/sibling/page">D</a><a href="/broken/">B</a>"#,
+        )];
         let ignore = vec!["/sibling".to_string()];
-        let warnings = validate_internal_links(dir.path(), "https://example.com", &ignore);
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].href, "/broken/");
+        assert_eq!(
+            warnings(&files, "https://example.com", &ignore),
+            vec!["/broken/"]
+        );
     }
 
     #[test]
@@ -451,20 +404,5 @@ mod tests {
         assert!(is_ignored("/book/ch1/", &ignore));
         assert!(!is_ignored("/nightshade-book", &ignore));
         assert!(!is_ignored("/other", &ignore));
-    }
-
-    #[test]
-    fn test_validate_base_url_prefixed_link_resolves() {
-        let dir = tempfile::TempDir::new().unwrap();
-        fs::create_dir_all(dir.path().join("about")).unwrap();
-        fs::write(dir.path().join("about/index.html"), "<html></html>").unwrap();
-        fs::write(
-            dir.path().join("index.html"),
-            r#"<a href="https://example.com/about/">About</a>"#,
-        )
-        .unwrap();
-
-        let warnings = validate_internal_links(dir.path(), "https://example.com", &[]);
-        assert!(warnings.is_empty());
     }
 }

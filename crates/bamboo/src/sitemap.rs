@@ -1,17 +1,14 @@
 //! `sitemap.xml` generation covering every page, post, taxonomy index,
 //! and pagination slice in a built [`Site`].
 
-use crate::error::Result;
 use crate::parsing::slugify;
 use crate::routes::NOT_FOUND_SLUG;
 use crate::types::Site;
 use crate::xml::escape;
-use std::fs;
-use std::path::Path;
 
-/// Writes `sitemap.xml` into `output_dir`, listing every page, post,
+/// Builds `sitemap.xml`, listing every page, post,
 /// taxonomy index, and paginated slice in the site.
-pub fn generate_sitemap(site: &Site, output_dir: &Path) -> Result<()> {
+pub(crate) fn generate_sitemap(site: &Site) -> String {
     let base_url = site.config.base_url.trim_end_matches('/');
     let escaped_base_url = escape(base_url);
 
@@ -139,9 +136,7 @@ pub fn generate_sitemap(site: &Site, output_dir: &Path) -> Result<()> {
         urls
     );
 
-    fs::write(output_dir.join("sitemap.xml"), sitemap)?;
-
-    Ok(())
+    sitemap
 }
 
 #[cfg(test)]
@@ -248,11 +243,7 @@ mod tests {
             draft: false,
             redirect_from: vec![],
         });
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(content.contains("https://example.com/"));
         assert!(content.contains("https://example.com/about/"));
     }
@@ -278,11 +269,7 @@ mod tests {
             draft: false,
             redirect_from: vec![],
         });
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(!content.contains("/404/"));
     }
 
@@ -291,11 +278,7 @@ mod tests {
         let mut site = minimal_site();
         site.posts
             .push(make_post("hello", vec!["rust"], vec!["tech"]));
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(content.contains("/tags/"));
         assert!(content.contains("/tags/rust/"));
         assert!(content.contains("/categories/"));
@@ -308,11 +291,7 @@ mod tests {
         site.config.posts_per_page = 1;
         site.posts.push(make_post("a", vec![], vec![]));
         site.posts.push(make_post("b", vec![], vec![]));
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(content.contains("/page/2/"));
     }
 
@@ -341,11 +320,7 @@ mod tests {
                 }],
             },
         );
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(content.contains("/docs/"));
         assert!(content.contains("/docs/intro/"));
     }
@@ -381,11 +356,7 @@ mod tests {
                 items,
             },
         );
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_sitemap(&site, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("sitemap.xml")).unwrap();
+        let content = generate_sitemap(&site);
         assert!(content.contains("/docs/"));
         assert!(content.contains("/docs/page/2/"));
         assert!(content.contains("/docs/page/3/"));

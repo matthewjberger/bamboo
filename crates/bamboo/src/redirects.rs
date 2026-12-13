@@ -1,9 +1,10 @@
 //! Generates HTML redirect stubs for every `redirect_from` entry declared
 //! in frontmatter, so old URLs continue to resolve after a content move.
 
-use crate::error::Result;
+use crate::error::{BambooError, Result};
+use crate::output::SiteOutput;
+use crate::routes::INDEX_FILE;
 use crate::types::Site;
-use std::fs;
 use std::path::Path;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
@@ -67,26 +68,11 @@ fn build_redirect_html(target_url: &str) -> String {
     )
 }
 
-fn write_redirect(output_dir: &Path, redirect_path: &str, target_url: &str) -> Result<()> {
-    let clean_path = redirect_path.trim_matches('/');
-    if !is_safe_redirect_path(clean_path) {
-        return Ok(());
-    }
-    let redirect_dir = output_dir.join(clean_path);
-    if redirect_dir.join("index.html").exists() {
-        return Ok(());
-    }
-    fs::create_dir_all(&redirect_dir)?;
-    fs::write(
-        redirect_dir.join("index.html"),
-        build_redirect_html(target_url),
-    )?;
-    Ok(())
-}
-
-/// Writes an HTML redirect stub into `output_dir` for every
-/// `redirect_from` entry declared across the site's pages and posts.
-pub fn generate_redirects(site: &Site, output_dir: &Path) -> Result<()> {
+/// Adds an HTML redirect stub to `output` for every `redirect_from` entry
+/// of the home page, the pages and the posts. A `redirect_from` path that
+/// is not a safe relative path, or that another output file already uses,
+/// is an error.
+pub(crate) fn add_redirects(site: &Site, output: &mut SiteOutput) -> Result<()> {
     let base_url = site.config.base_url.trim_end_matches('/');
 
     let pages = site
@@ -102,7 +88,23 @@ pub fn generate_redirects(site: &Site, output_dir: &Path) -> Result<()> {
     for (url, redirect_from) in pages.chain(posts) {
         let target_url = format!("{base_url}{url}");
         for redirect_path in redirect_from {
-            write_redirect(output_dir, redirect_path, &target_url)?;
+            let clean_path = redirect_path.trim_matches('/');
+            if !is_safe_redirect_path(clean_path) {
+                return Err(BambooError::InvalidRedirect {
+                    redirect: redirect_path.clone(),
+                    target: url.clone(),
+                    reason: "it is not a safe relative path",
+                });
+            }
+            let output_path = format!("{clean_path}/{INDEX_FILE}");
+            if output.contains(&output_path) {
+                return Err(BambooError::InvalidRedirect {
+                    redirect: redirect_path.clone(),
+                    target: url.clone(),
+                    reason: "another output file already has that path",
+                });
+            }
+            output.insert_text(output_path, build_redirect_html(&target_url));
         }
     }
 
@@ -179,12 +181,10 @@ mod tests {
             redirect_from: vec!["/old-post/".to_string()],
         });
 
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_redirects(&site, output_dir.path()).unwrap();
+        let mut output = SiteOutput::default();
+        add_redirects(&site, &mut output).unwrap();
 
-        let redirect_file = output_dir.path().join("old-post").join("index.html");
-        assert!(redirect_file.exists());
-        let content = std::fs::read_to_string(redirect_file).unwrap();
+        let content = output.text("old-post/index.html").unwrap();
         assert!(content.contains("https://example.com/posts/new-post/"));
         assert!(content.contains("meta http-equiv=\"refresh\""));
     }
@@ -211,11 +211,10 @@ mod tests {
             redirect_from: vec!["/old-page/".to_string()],
         });
 
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_redirects(&site, output_dir.path()).unwrap();
+        let mut output = SiteOutput::default();
+        add_redirects(&site, &mut output).unwrap();
 
-        let redirect_file = output_dir.path().join("old-page").join("index.html");
-        assert!(redirect_file.exists());
+        assert!(output.contains("old-page/index.html"));
     }
 
     #[test]
@@ -232,12 +231,10 @@ mod tests {
             redirect_from: vec!["/old-about/".to_string()],
         });
 
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_redirects(&site, output_dir.path()).unwrap();
+        let mut output = SiteOutput::default();
+        add_redirects(&site, &mut output).unwrap();
 
-        let content =
-            std::fs::read_to_string(output_dir.path().join("old-about").join("index.html"))
-                .unwrap();
+        let content = output.text("old-about/index.html").unwrap();
         assert!(content.contains("https://example.com/about-me/"));
     }
 
@@ -257,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn test_skip_existing_files() {
+    fn test_redirect_to_an_existing_output_path_is_an_error() {
         let mut site = minimal_site();
         site.posts.push(Post {
             content: Content {
@@ -282,18 +279,18 @@ mod tests {
             redirect_from: vec!["/existing/".to_string()],
         });
 
-        let output_dir = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(output_dir.path().join("existing")).unwrap();
-        std::fs::write(
-            output_dir.path().join("existing").join("index.html"),
-            "original",
-        )
-        .unwrap();
+        let mut output = SiteOutput::default();
+        output.insert_text("existing/index.html", "original".to_string());
+        assert!(matches!(
+            add_redirects(&site, &mut output),
+            Err(BambooError::InvalidRedirect { .. })
+        ));
+        assert_eq!(output.text("existing/index.html"), Some("original"));
 
-        generate_redirects(&site, output_dir.path()).unwrap();
-
-        let content =
-            std::fs::read_to_string(output_dir.path().join("existing").join("index.html")).unwrap();
-        assert_eq!(content, "original");
+        site.posts[0].redirect_from = vec!["../outside/".to_string()];
+        assert!(matches!(
+            add_redirects(&site, &mut SiteOutput::default()),
+            Err(BambooError::InvalidRedirect { .. })
+        ));
     }
 }

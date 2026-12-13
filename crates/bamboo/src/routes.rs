@@ -26,6 +26,17 @@ pub(crate) struct Route {
     pub(crate) output_path: PathBuf,
 }
 
+pub(crate) fn base_path(base_url: &str) -> &str {
+    let without_scheme = base_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(base_url);
+    match without_scheme.find('/') {
+        Some(index) => without_scheme[index..].trim_end_matches('/'),
+        None => "",
+    }
+}
+
 pub(crate) fn content_key(relative: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/")
 }
@@ -183,6 +194,15 @@ impl ContentLinks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_base_path() {
+        assert_eq!(base_path("https://example.com"), "");
+        assert_eq!(base_path("https://example.com/"), "");
+        assert_eq!(base_path("https://example.com/blog/"), "/blog");
+        assert_eq!(base_path("http://localhost:3000/a/b"), "/a/b");
+        assert_eq!(base_path(""), "");
+    }
 
     #[test]
     fn test_page_slugs() {

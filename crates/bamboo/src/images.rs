@@ -1,26 +1,28 @@
-//! Responsive image generation: resizes source images to configured widths
-//! and emits `<picture>`/srcset-ready output alongside the originals.
+//! Responsive images: plans resized variants of every image in the output,
+//! adds them to the [`SiteOutput`](crate::SiteOutput) as entries that are
+//! encoded only when they are written, and wraps matching `<img>` tags in a
+//! `<picture>` element with a `srcset` for each format.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::fs::File;
-use std::path::Path;
-use walkdir::WalkDir;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ImageEncoder, ImageReader};
+use image::{ImageEncoder, ImageFormat};
 use rayon::prelude::*;
 
-use crate::error::Result;
+use crate::error::{BambooError, Result};
+use crate::output::{OutputFile, SiteOutput, has_extension};
+use crate::routes::base_path;
 
 /// `[images]` table from `bamboo.toml`: drives the responsive-image
 /// generation pipeline.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ImageConfig {
-    /// Target widths to resize each source image to (px). Larger sizes are
-    /// skipped automatically.
+    /// Target widths to resize each source image to (px). A width that is
+    /// not smaller than the source image is skipped for that image.
     #[serde(default = "default_widths")]
     pub widths: Vec<u32>,
     /// JPEG/WebP quality (1–100). Defaults to 80.
@@ -53,241 +55,175 @@ impl Default for ImageConfig {
     }
 }
 
-/// One resized output produced from a single source image.
-#[derive(Debug, Clone, Serialize)]
-pub struct ImageVariant {
-    /// Output path relative to the project root.
-    pub path: String,
-    /// Width in pixels.
-    pub width: u32,
-    /// Output format (`"webp"`, `"jpg"`, ...).
-    pub format: String,
+#[derive(Debug, Clone)]
+pub(crate) struct ImageVariant {
+    pub(crate) source: PathBuf,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: String,
+    pub(crate) quality: u8,
 }
 
-/// All variants produced during a build, keyed by the original source image
-/// path. Consumed by templates that want to emit `<picture>` markup.
-#[derive(Debug, Clone, Serialize)]
-pub struct ImageManifest {
-    /// Map from source image path to the list of variants generated for it.
-    pub variants: HashMap<String, Vec<ImageVariant>>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlannedVariant {
+    file_name: String,
+    width: u32,
+    format: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ImageManifest {
+    variants: HashMap<String, Vec<PlannedVariant>>,
 }
 
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
 
-fn is_image_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| IMAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str()))
-        .unwrap_or(false)
-}
-
-fn is_generated_variant(path: &Path, configured_widths: &[u32]) -> bool {
-    let stem = match path.file_stem().and_then(|stem| stem.to_str()) {
-        Some(stem) => stem,
-        None => return false,
-    };
-    if let Some(suffix_start) = stem.rfind('-') {
-        let suffix = &stem[suffix_start + 1..];
-        if let Some(digits) = suffix.strip_suffix('w')
-            && let Ok(width) = digits.parse::<u32>()
-        {
-            return configured_widths.contains(&width);
+fn validate_config(config: &ImageConfig) -> Result<()> {
+    if !(1..=100).contains(&config.quality) {
+        return Err(BambooError::ImageProcessing {
+            message: format!(
+                "images.quality must be from 1 to 100, not {}",
+                config.quality
+            ),
+        });
+    }
+    for format in &config.formats {
+        if format != "webp" && ImageFormat::from_extension(format).is_none() {
+            return Err(BambooError::ImageProcessing {
+                message: format!("images.formats has the unsupported format '{format}'"),
+            });
         }
     }
-    false
+    Ok(())
 }
 
-/// Walks `output_dir`, finds source images, and emits resized variants at
-/// each configured width/format combination. Returns the [`ImageManifest`]
-/// describing every variant produced.
-pub fn process_images(output_dir: &Path, config: &ImageConfig) -> Result<ImageManifest> {
-    let image_paths: Vec<_> = WalkDir::new(output_dir)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            let path = entry.path();
-            path.is_file() && is_image_file(path) && !is_generated_variant(path, &config.widths)
+pub(crate) fn add_image_variants(
+    output: &mut SiteOutput,
+    config: &ImageConfig,
+) -> Result<ImageManifest> {
+    validate_config(config)?;
+
+    let sources: Vec<(String, PathBuf)> = output
+        .files()
+        .filter_map(|(path, file)| match file {
+            OutputFile::Copy(source) if has_extension(path, IMAGE_EXTENSIONS) => {
+                Some((path.clone(), source.clone()))
+            }
+            _ => None,
         })
-        .map(|entry| entry.path().to_path_buf())
         .collect();
 
-    type ImageResult = Result<Option<(String, Vec<ImageVariant>)>>;
-    let results: Vec<ImageResult> = image_paths
-        .par_iter()
-        .map(|path| -> Result<Option<(String, Vec<ImageVariant>)>> {
-            let reader = ImageReader::open(path).map_err(|error| {
-                crate::error::BambooError::ImageProcessing {
-                    message: format!("failed to open {}: {}", path.display(), error),
-                }
-            })?;
-            let source_image =
-                reader
-                    .decode()
-                    .map_err(|error| crate::error::BambooError::ImageProcessing {
-                        message: format!("failed to decode {}: {}", path.display(), error),
-                    })?;
+    let dimensions: Vec<(String, PathBuf, u32, u32)> = sources
+        .into_par_iter()
+        .map(|(path, source)| {
+            let (width, height) =
+                image::image_dimensions(&source).map_err(|error| BambooError::ImageProcessing {
+                    message: format!("failed to read {}: {}", source.display(), error),
+                })?;
+            Ok((path, source, width, height))
+        })
+        .collect::<Result<Vec<_>>>()?;
 
-            let original_width = source_image.width();
-            let original_height = source_image.height();
-            let stem = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("image");
-            let parent_directory = path.parent().unwrap_or(output_dir);
-
-            let relative_original = path
-                .strip_prefix(output_dir)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
-            let mut image_variants = Vec::new();
-
-            for &target_width in &config.widths {
-                if target_width >= original_width {
+    let mut manifest = ImageManifest::default();
+    for (path, source, original_width, original_height) in dimensions {
+        let (directory, stem) = split_path(&path);
+        let mut planned = Vec::new();
+        for &width in &config.widths {
+            if width == 0 || width >= original_width {
+                continue;
+            }
+            let height = ((original_height as f64 * width as f64 / original_width as f64).round()
+                as u32)
+                .max(1);
+            for format in &config.formats {
+                let file_name = format!("{stem}-{width}w.{format}");
+                let variant_path = format!("{directory}{file_name}");
+                if output.contains(&variant_path) {
                     continue;
                 }
-
-                let scale_factor = target_width as f64 / original_width as f64;
-                let target_height = (original_height as f64 * scale_factor).round() as u32;
-                let resized =
-                    source_image.resize_exact(target_width, target_height, FilterType::Lanczos3);
-
-                for format in &config.formats {
-                    let variant_filename = format!("{}-{}w.{}", stem, target_width, format);
-                    let variant_path = parent_directory.join(&variant_filename);
-
-                    let write_result: std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> = match format.as_str() {
-                        "webp" => {
-                            let rgba_image = resized.to_rgba8();
-                            let encoder = webp::Encoder::from_rgba(
-                                rgba_image.as_raw(),
-                                resized.width(),
-                                resized.height(),
-                            );
-                            let encoded = encoder.encode(config.quality as f32);
-                            fs::write(&variant_path, &*encoded).map_err(|error| error.into())
-                        }
-                        "jpg" | "jpeg" => {
-                            (|| -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                                let file = File::create(&variant_path)?;
-                                let encoder = JpegEncoder::new_with_quality(&file, config.quality);
-                                let rgb_image = resized.to_rgb8();
-                                encoder.write_image(
-                                    rgb_image.as_raw(),
-                                    resized.width(),
-                                    resized.height(),
-                                    image::ExtendedColorType::Rgb8,
-                                )?;
-                                Ok(())
-                            })()
-                        }
-                        _ => {
-                            resized
-                                .save(&variant_path)
-                                .map_err(|error| error.into())
-                        }
-                    };
-
-                    write_result.map_err(|error| crate::error::BambooError::ImageProcessing {
-                        message: format!(
-                            "failed to write variant {}: {}",
-                            variant_path.display(),
-                            error
-                        ),
-                    })?;
-
-                    let relative_variant = variant_path
-                        .strip_prefix(output_dir)
-                        .unwrap_or(&variant_path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-
-                    image_variants.push(ImageVariant {
-                        path: relative_variant,
-                        width: target_width,
+                output.insert(
+                    variant_path,
+                    OutputFile::Image(ImageVariant {
+                        source: source.clone(),
+                        width,
+                        height,
                         format: format.clone(),
-                    });
-                }
+                        quality: config.quality,
+                    }),
+                );
+                planned.push(PlannedVariant {
+                    file_name,
+                    width,
+                    format: normalized_format(format).to_string(),
+                });
             }
-
-            if !image_variants.is_empty() {
-                Ok(Some((relative_original, image_variants)))
-            } else {
-                Ok(None)
-            }
-        })
-        .collect();
-
-    let mut variants: HashMap<String, Vec<ImageVariant>> = HashMap::new();
-    for result in results {
-        if let Some((key, value)) = result? {
-            variants.insert(key, value);
+        }
+        if !planned.is_empty() {
+            manifest.variants.insert(path, planned);
         }
     }
-
-    Ok(ImageManifest { variants })
+    Ok(manifest)
 }
 
-/// Builds a `srcset` attribute value for the given original image using the
-/// variants recorded in `manifest`. Returns an empty string if nothing has
-/// been generated for that path.
-pub fn generate_srcset(original_path: &str, manifest: &ImageManifest) -> String {
-    let escaped_path = crate::xml::escape(original_path);
-    let Some(image_variants) = manifest.variants.get(original_path) else {
-        return format!("<img src=\"/{}\">", escaped_path);
+fn split_path(path: &str) -> (&str, &str) {
+    let (directory, file_name) = match path.rfind('/') {
+        Some(index) => (&path[..=index], &path[index + 1..]),
+        None => ("", path),
     };
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(file_name);
+    (directory, stem)
+}
 
-    if image_variants.is_empty() {
-        return format!("<img src=\"/{}\">", escaped_path);
-    }
+fn normalized_format(format: &str) -> &str {
+    if format == "jpeg" { "jpg" } else { format }
+}
 
-    let mut formats_seen: Vec<String> = Vec::new();
-    for variant in image_variants {
-        let normalized = if variant.format == "jpeg" {
-            "jpg".to_string()
-        } else {
-            variant.format.clone()
-        };
-        if !formats_seen.contains(&normalized) {
-            formats_seen.push(normalized);
+pub(crate) fn encode_variant(variant: &ImageVariant) -> Result<Vec<u8>> {
+    let processing_error = |error: &dyn std::fmt::Display| BambooError::ImageProcessing {
+        message: format!(
+            "failed to make the {}w {} variant of {}: {}",
+            variant.width,
+            variant.format,
+            variant.source.display(),
+            error
+        ),
+    };
+    let source_image = image::open(&variant.source).map_err(|error| processing_error(&error))?;
+    let resized = source_image.resize_exact(variant.width, variant.height, FilterType::Lanczos3);
+
+    match variant.format.as_str() {
+        "webp" => {
+            let rgba_image = resized.to_rgba8();
+            let encoder =
+                webp::Encoder::from_rgba(rgba_image.as_raw(), resized.width(), resized.height());
+            Ok(encoder.encode(variant.quality as f32).to_vec())
+        }
+        "jpg" | "jpeg" => {
+            let mut encoded = Vec::new();
+            let rgb_image = resized.to_rgb8();
+            JpegEncoder::new_with_quality(&mut encoded, variant.quality)
+                .write_image(
+                    rgb_image.as_raw(),
+                    resized.width(),
+                    resized.height(),
+                    image::ExtendedColorType::Rgb8,
+                )
+                .map_err(|error| processing_error(&error))?;
+            Ok(encoded)
+        }
+        other => {
+            let format = ImageFormat::from_extension(other)
+                .ok_or_else(|| processing_error(&"unsupported format"))?;
+            let mut encoded = Cursor::new(Vec::new());
+            resized
+                .write_to(&mut encoded, format)
+                .map_err(|error| processing_error(&error))?;
+            Ok(encoded.into_inner())
         }
     }
-
-    let mut parts = Vec::new();
-    parts.push("<picture>".to_string());
-
-    for format in &formats_seen {
-        let matching: Vec<&ImageVariant> = image_variants
-            .iter()
-            .filter(|variant| {
-                let normalized = if variant.format == "jpeg" {
-                    "jpg"
-                } else {
-                    &variant.format
-                };
-                normalized == format
-            })
-            .collect();
-
-        if !matching.is_empty() {
-            let mime_type = format_to_mime(format);
-            let srcset_entries: Vec<String> = matching
-                .iter()
-                .map(|variant| format!("/{} {}w", crate::xml::escape(&variant.path), variant.width))
-                .collect();
-            parts.push(format!(
-                "<source type=\"{}\" srcset=\"{}\">",
-                mime_type,
-                srcset_entries.join(", ")
-            ));
-        }
-    }
-
-    parts.push(format!("<img src=\"/{}\">", escaped_path));
-    parts.push("</picture>".to_string());
-
-    parts.join("")
 }
 
 fn format_to_mime(format: &str) -> &'static str {
@@ -301,34 +237,128 @@ fn format_to_mime(format: &str) -> &'static str {
     }
 }
 
-/// Walks every HTML file under `output_dir` and rewrites `<img>` tags for
-/// images present in `manifest` to include the matching `srcset`, so the
-/// browser can pick an appropriately-sized variant.
-pub fn apply_srcset_to_html(output_dir: &Path, manifest: &ImageManifest) -> Result<()> {
+pub(crate) fn apply_srcset(
+    output: &mut SiteOutput,
+    manifest: &ImageManifest,
+    base_url: &str,
+) -> Result<()> {
     if manifest.variants.is_empty() {
         return Ok(());
     }
+    let base_url = base_url.trim_end_matches('/');
+    output.transform_text(&["html"], |path, html| {
+        let updated = replace_img_tags_with_srcset(html, path, manifest, base_url);
+        Ok((updated != html).then_some(updated))
+    })
+}
 
-    for entry in WalkDir::new(output_dir)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
+fn resolve_image_path(src: &str, html_path: &str, base_url: &str) -> Option<String> {
+    let src = src.split(['?', '#']).next().unwrap_or(src);
+    if !base_url.is_empty()
+        && let Some(rest) = src.strip_prefix(base_url)
+        && let Some(rest) = rest.strip_prefix('/')
     {
-        let path = entry.path();
-        if !path.is_file()
-            || path.extension().and_then(|extension| extension.to_str()) != Some("html")
-        {
-            continue;
+        return Some(rest.to_string());
+    }
+    if src.starts_with("//") || src.contains("://") || src.starts_with("data:") {
+        return None;
+    }
+    let base_path = base_path(base_url);
+    if let Some(rest) = src.strip_prefix('/') {
+        if base_path.is_empty() {
+            return Some(rest.to_string());
         }
+        return src
+            .strip_prefix(base_path)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(String::from);
+    }
 
-        let content = fs::read_to_string(path)?;
-        let updated = replace_img_tags_with_srcset(&content, manifest);
+    let (directory, _) = html_path.rsplit_once('/').unwrap_or(("", html_path));
+    let mut segments: Vec<&str> = directory
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for part in src.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            other => segments.push(other),
+        }
+    }
+    Some(segments.join("/"))
+}
 
-        if updated != content {
-            fs::write(path, updated)?;
+fn picture_markup(img_tag: &str, src: &str, variants: &[PlannedVariant]) -> String {
+    let src_directory = match src.rfind('/') {
+        Some(index) => &src[..=index],
+        None => "",
+    };
+    let mut formats: Vec<&str> = Vec::new();
+    for variant in variants {
+        if !formats.contains(&variant.format.as_str()) {
+            formats.push(&variant.format);
         }
     }
 
-    Ok(())
+    let mut markup = String::from("<picture>");
+    for format in formats {
+        let srcset: Vec<String> = variants
+            .iter()
+            .filter(|variant| variant.format == format)
+            .map(|variant| {
+                format!(
+                    "{} {}w",
+                    crate::xml::escape(&format!("{src_directory}{}", variant.file_name)),
+                    variant.width
+                )
+            })
+            .collect();
+        markup.push_str(&format!(
+            "<source type=\"{}\" srcset=\"{}\">",
+            format_to_mime(format),
+            srcset.join(", ")
+        ));
+    }
+    markup.push_str(img_tag);
+    markup.push_str("</picture>");
+    markup
+}
+
+fn replace_img_tags_with_srcset(
+    html: &str,
+    html_path: &str,
+    manifest: &ImageManifest,
+    base_url: &str,
+) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut remaining = html;
+
+    while let Some(img_start) = find_img_tag_start(remaining) {
+        output.push_str(&remaining[..img_start]);
+        remaining = &remaining[img_start..];
+
+        let Some(tag_end) = find_tag_end(remaining) else {
+            break;
+        };
+        let tag_length = tag_end + 1;
+        let img_tag = &remaining[..tag_length];
+
+        let variants = extract_src_attribute(img_tag).and_then(|src| {
+            let key = resolve_image_path(&src, html_path, base_url)?;
+            manifest.variants.get(&key).map(|variants| (src, variants))
+        });
+        match variants {
+            Some((src, variants)) => output.push_str(&picture_markup(img_tag, &src, variants)),
+            None => output.push_str(img_tag),
+        }
+        remaining = &remaining[tag_length..];
+    }
+
+    output.push_str(remaining);
+    output
 }
 
 fn find_img_tag_start(html: &str) -> Option<usize> {
@@ -397,85 +427,6 @@ fn find_tag_end(html: &str) -> Option<usize> {
     None
 }
 
-fn replace_img_tags_with_srcset(html: &str, manifest: &ImageManifest) -> String {
-    let mut output = String::with_capacity(html.len());
-    let mut remaining = html;
-
-    while let Some(img_start) = find_img_tag_start(remaining) {
-        output.push_str(&remaining[..img_start]);
-        remaining = &remaining[img_start..];
-
-        if let Some(tag_end) = find_tag_end(remaining) {
-            let tag_length = tag_end + 1;
-            let img_tag = &remaining[..tag_length];
-
-            if let Some(src) = extract_src_attribute(img_tag) {
-                let normalized = src.trim_start_matches('/');
-                if manifest.variants.contains_key(normalized) {
-                    let image_variants = &manifest.variants[normalized];
-                    let mut formats_seen: Vec<String> = Vec::new();
-                    for variant in image_variants {
-                        let normalized_format = if variant.format == "jpeg" {
-                            "jpg".to_string()
-                        } else {
-                            variant.format.clone()
-                        };
-                        if !formats_seen.contains(&normalized_format) {
-                            formats_seen.push(normalized_format);
-                        }
-                    }
-
-                    if !formats_seen.is_empty() {
-                        output.push_str("<picture>");
-                        for format in &formats_seen {
-                            let matching: Vec<&ImageVariant> = image_variants
-                                .iter()
-                                .filter(|variant| {
-                                    let nf = if variant.format == "jpeg" {
-                                        "jpg"
-                                    } else {
-                                        &variant.format
-                                    };
-                                    nf == format
-                                })
-                                .collect();
-                            let mime_type = format_to_mime(format);
-                            let srcset: Vec<String> = matching
-                                .iter()
-                                .map(|variant| {
-                                    format!(
-                                        "/{} {}w",
-                                        crate::xml::escape(&variant.path),
-                                        variant.width
-                                    )
-                                })
-                                .collect();
-                            output.push_str(&format!(
-                                "<source type=\"{}\" srcset=\"{}\">",
-                                mime_type,
-                                srcset.join(", ")
-                            ));
-                        }
-                        output.push_str(img_tag);
-                        output.push_str("</picture>");
-                        remaining = &remaining[tag_length..];
-                        continue;
-                    }
-                }
-            }
-
-            output.push_str(img_tag);
-            remaining = &remaining[tag_length..];
-        } else {
-            output.push_str(remaining);
-            break;
-        }
-    }
-
-    output.push_str(remaining);
-    output
-}
-
 fn find_standalone_src(tag: &str, pattern: &str) -> Option<usize> {
     let mut search_from = 0;
     while let Some(position) = tag[search_from..].find(pattern) {
@@ -513,78 +464,116 @@ fn extract_src_attribute(tag: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_is_image_file() {
-        assert!(is_image_file(Path::new("photo.jpg")));
-        assert!(is_image_file(Path::new("photo.jpeg")));
-        assert!(is_image_file(Path::new("photo.png")));
-        assert!(is_image_file(Path::new("photo.gif")));
-        assert!(is_image_file(Path::new("photo.webp")));
-        assert!(!is_image_file(Path::new("style.css")));
-        assert!(!is_image_file(Path::new("readme.md")));
-    }
-
-    #[test]
-    fn test_is_generated_variant() {
-        let widths = vec![320, 640, 1024];
-        assert!(is_generated_variant(Path::new("photo-320w.webp"), &widths));
-        assert!(is_generated_variant(Path::new("photo-640w.jpg"), &widths));
-        assert!(!is_generated_variant(Path::new("photo.jpg"), &widths));
-        assert!(!is_generated_variant(Path::new("photo-500w.jpg"), &widths));
-    }
-
-    #[test]
-    fn test_generate_srcset_no_variants() {
-        let manifest = ImageManifest {
-            variants: HashMap::new(),
-        };
-        let result = generate_srcset("images/photo.jpg", &manifest);
-        assert_eq!(result, "<img src=\"/images/photo.jpg\">");
-    }
-
-    #[test]
-    fn test_generate_srcset_with_variants() {
-        let mut variants = HashMap::new();
-        variants.insert(
-            "images/photo.jpg".to_string(),
+    fn manifest_for(path: &str) -> ImageManifest {
+        let mut manifest = ImageManifest::default();
+        manifest.variants.insert(
+            path.to_string(),
             vec![
-                ImageVariant {
-                    path: "images/photo-320w.webp".to_string(),
+                PlannedVariant {
+                    file_name: "photo-320w.webp".to_string(),
                     width: 320,
                     format: "webp".to_string(),
                 },
-                ImageVariant {
-                    path: "images/photo-320w.jpg".to_string(),
+                PlannedVariant {
+                    file_name: "photo-320w.jpg".to_string(),
                     width: 320,
                     format: "jpg".to_string(),
                 },
             ],
         );
-        let manifest = ImageManifest { variants };
-        let result = generate_srcset("images/photo.jpg", &manifest);
-        assert!(result.contains("<picture>"));
-        assert!(result.contains("</picture>"));
-        assert!(result.contains("<source"));
-        assert!(result.contains("image/webp"));
-        assert!(result.contains("320w"));
+        manifest
     }
 
     #[test]
-    fn test_replace_img_tags_with_srcset() {
-        let mut variants = HashMap::new();
-        variants.insert(
-            "images/photo.jpg".to_string(),
-            vec![ImageVariant {
-                path: "images/photo-320w.webp".to_string(),
-                width: 320,
-                format: "webp".to_string(),
-            }],
+    fn test_replace_img_tags_keeps_the_src_form() {
+        let manifest = manifest_for("images/photo.jpg");
+        let html = r#"<p><img src="/images/photo.jpg" alt="A"></p>"#;
+        let result = replace_img_tags_with_srcset(html, "index.html", &manifest, "");
+        assert!(result.starts_with(
+            "<p><picture><source type=\"image/webp\" srcset=\"/images/photo-320w.webp 320w\">"
+        ));
+        assert!(
+            result.contains("<source type=\"image/jpeg\" srcset=\"/images/photo-320w.jpg 320w\">")
         );
-        let manifest = ImageManifest { variants };
-        let html = r#"<p><img src="/images/photo.jpg"></p>"#;
-        let result = replace_img_tags_with_srcset(html, &manifest);
-        assert!(result.contains("<picture>"));
-        assert!(result.contains("</picture>"));
+        assert!(result.ends_with(r#"<img src="/images/photo.jpg" alt="A"></picture></p>"#));
+    }
+
+    #[test]
+    fn test_replace_img_tags_with_base_url_and_relative_src() {
+        let manifest = manifest_for("images/photo.jpg");
+        let absolute = r#"<img src="https://example.com/blog/images/photo.jpg">"#;
+        let result = replace_img_tags_with_srcset(
+            absolute,
+            "index.html",
+            &manifest,
+            "https://example.com/blog",
+        );
+        assert!(result.contains("srcset=\"https://example.com/blog/images/photo-320w.webp 320w\""));
+
+        let rooted = r#"<img src="/blog/images/photo.jpg">"#;
+        let result = replace_img_tags_with_srcset(
+            rooted,
+            "index.html",
+            &manifest,
+            "https://example.com/blog",
+        );
+        assert!(result.contains("srcset=\"/blog/images/photo-320w.webp 320w\""));
+
+        let relative = r#"<img src="../../images/photo.jpg">"#;
+        let result = replace_img_tags_with_srcset(relative, "posts/a/index.html", &manifest, "");
+        assert!(result.contains("srcset=\"../../images/photo-320w.webp 320w\""));
+    }
+
+    #[test]
+    fn test_unknown_images_are_unchanged() {
+        let manifest = manifest_for("images/photo.jpg");
+        let html = r#"<img src="/other.jpg"><img src="https://cdn.example.org/images/photo.jpg">"#;
+        assert_eq!(
+            replace_img_tags_with_srcset(html, "index.html", &manifest, "https://example.com"),
+            html
+        );
+    }
+
+    #[test]
+    fn test_add_image_variants_plans_smaller_widths() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let source = dir.path().join("photo.png");
+        image::RgbImage::new(800, 400).save(&source).unwrap();
+
+        let mut output = SiteOutput::default();
+        output.insert("images/photo.png", OutputFile::Copy(source));
+        let config = ImageConfig {
+            widths: vec![320, 640, 1024],
+            quality: 80,
+            formats: vec!["webp".to_string(), "jpg".to_string()],
+        };
+        let manifest = add_image_variants(&mut output, &config).unwrap();
+
+        assert_eq!(manifest.variants["images/photo.png"].len(), 4);
+        assert!(output.contains("images/photo-320w.webp"));
+        assert!(output.contains("images/photo-640w.jpg"));
+        assert!(!output.contains("images/photo-1024w.jpg"));
+        let Some(OutputFile::Image(variant)) = output.get("images/photo-320w.jpg") else {
+            panic!("expected an image variant");
+        };
+        assert_eq!((variant.width, variant.height), (320, 160));
+        let encoded = encode_variant(variant).unwrap();
+        assert_eq!(image::load_from_memory(&encoded).unwrap().width(), 320);
+    }
+
+    #[test]
+    fn test_invalid_config_is_an_error() {
+        let mut output = SiteOutput::default();
+        let quality = ImageConfig {
+            quality: 0,
+            ..ImageConfig::default()
+        };
+        assert!(add_image_variants(&mut output, &quality).is_err());
+        let format = ImageConfig {
+            formats: vec!["heic2".to_string()],
+            ..ImageConfig::default()
+        };
+        assert!(add_image_variants(&mut output, &format).is_err());
     }
 
     #[test]

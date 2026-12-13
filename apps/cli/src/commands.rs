@@ -3,9 +3,7 @@ use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use axum::middleware::{self, Next};
 use bamboo_ssg::{
-    BuildState, RenderTarget, Site, SiteBuilder, ThemeEngine, clean_output_dir,
-    compute_content_hashes, compute_content_signatures, load_cache, resolve_targets, save_cache,
-    validate_internal_links,
+    OutputWriter, Site, SiteBuilder, ThemeEngine, clean_output_dir, validate_internal_links,
 };
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use std::fs;
@@ -104,7 +102,7 @@ fn main() {
         post_content,
     )?;
 
-    fs::write(site_dir.join(".gitignore"), "dist/\n.bamboo-cache/\n")?;
+    fs::write(site_dir.join(".gitignore"), "dist/\n")?;
 
     println!("Created new site: {name}");
     println!("  cd {name}");
@@ -140,7 +138,7 @@ language = "en"
     fs::write(current_dir.join("bamboo.toml"), config)?;
 
     if !current_dir.join(".gitignore").exists() {
-        fs::write(current_dir.join(".gitignore"), "dist/\n.bamboo-cache/\n")?;
+        fs::write(current_dir.join(".gitignore"), "dist/\n")?;
     }
 
     println!("Initialized Bamboo site in current directory");
@@ -163,95 +161,56 @@ pub fn build_site(
     }
 
     println!("Building site...");
-    let start = Instant::now();
-
-    let site = load_site(theme, input_dir, drafts, base_url)?;
-    let theme_engine = ThemeEngine::new_with_overrides(theme, input_dir)?;
-    theme_engine.render_site(&site, output)?;
-
-    let elapsed = start.elapsed();
-    println!(
-        "Built {} pages, {} posts to {} in {:.2?}",
-        site.pages.len(),
-        site.posts.len(),
-        output.display(),
-        elapsed
-    );
-
-    let warnings = validate_internal_links(
+    build_into(
+        theme,
+        input_dir,
         output,
-        &site.config.base_url,
-        &site.config.link_check_ignore,
-    );
-    for warning in &warnings {
-        eprintln!("warning: {}", warning);
-    }
-    if !warnings.is_empty() {
-        eprintln!("{} broken link(s) found", warnings.len());
-    }
-
-    Ok(())
+        drafts,
+        base_url,
+        &mut OutputWriter::new(),
+    )
 }
 
-fn build_site_incremental(
+fn build_into(
     theme: &str,
     input: &Path,
     output: &Path,
     drafts: bool,
     base_url: Option<&str>,
-    cached_state: Option<&BuildState>,
-) -> std::result::Result<BuildState, Box<dyn std::error::Error>> {
+    writer: &mut OutputWriter,
+) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
 
-    let content_hashes = compute_content_hashes(input, theme_directory(theme))?;
-    let previous_state = cached_state.filter(|_| output.join("index.html").exists());
-
-    if let Some(previous) = previous_state
-        && previous.content_hashes == content_hashes
-    {
-        println!("No changes detected, skipping rebuild.");
-        return Ok(previous.clone());
-    }
-
     let site = load_site(theme, input, drafts, base_url)?;
-    let state = BuildState {
-        content_hashes,
-        content_signatures: compute_content_signatures(&site)?,
-    };
-
-    let targets = previous_state.map(|previous| resolve_targets(previous, &state, &site));
-    if targets.as_ref().is_some_and(|targets| targets.is_empty()) {
-        println!("No changes detected, skipping rebuild.");
-        return Ok(state);
-    }
-
-    let full_render = targets
-        .as_ref()
-        .is_none_or(|targets| targets.contains(&RenderTarget::All));
-
-    if full_render {
-        println!("Building site...");
-        if previous_state.is_some() {
-            clean_output_dir(output)?;
-        }
-    } else {
-        println!("Incremental rebuild...");
-    }
-
     let theme_engine = ThemeEngine::new_with_overrides(theme, input)?;
-    let render_targets = if full_render { None } else { targets.as_ref() };
-    theme_engine.render_site_with_targets(&site, output, render_targets)?;
+    let site_output = theme_engine.render_site(&site)?;
 
-    let elapsed = start.elapsed();
+    let warnings = validate_internal_links(
+        &site_output,
+        &site.config.base_url,
+        &site.config.link_check_ignore,
+    )?;
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    if !warnings.is_empty() {
+        eprintln!("{} broken link(s) found", warnings.len());
+    }
+
+    let summary = writer.write(&site_output, output)?;
+
     println!(
-        "Built {} pages, {} posts to {} in {:.2?}",
+        "Built {} pages, {} posts to {} in {:.2?} ({} files written, {} unchanged, {} deleted)",
         site.pages.len(),
         site.posts.len(),
         output.display(),
-        elapsed
+        start.elapsed(),
+        summary.written,
+        summary.unchanged,
+        summary.deleted
     );
 
-    Ok(state)
+    Ok(())
 }
 
 fn theme_directory(theme: &str) -> Option<&Path> {
@@ -315,23 +274,18 @@ pub async fn serve_site(
         clean_output_dir(output)?;
     }
 
-    let initial_cache = if clean { None } else { load_cache(&input_dir) };
-    let cached_state: Arc<Mutex<Option<BuildState>>> = Arc::new(Mutex::new(None));
+    let mut writer = OutputWriter::new();
 
-    match build_site_incremental(
+    println!("Building site...");
+    match build_into(
         theme,
         &input_dir,
         output,
         drafts,
         Some(&serve_base_url),
-        initial_cache.as_ref(),
+        &mut writer,
     ) {
-        Ok(new_state) => {
-            let _ = save_cache(&input_dir, &new_state);
-            if let Ok(mut guard) = cached_state.lock() {
-                *guard = Some(new_state);
-            }
-        }
+        Ok(()) => {}
         Err(error) => {
             eprintln!("Initial build error: {error}");
             if let Ok(mut guard) = error_state.lock() {
@@ -347,7 +301,6 @@ pub async fn serve_site(
     let reload_tx = Arc::new(reload_tx);
     let reload_tx_clone = reload_tx.clone();
     let error_state_clone = error_state.clone();
-    let cached_state_clone = cached_state.clone();
     let input_dir_clone = input_dir.clone();
 
     let (notify_tx, notify_rx) = channel();
@@ -402,24 +355,15 @@ pub async fn serve_site(
 
                     println!("Changes detected, rebuilding...");
 
-                    let previous_state = cached_state_clone
-                        .lock()
-                        .ok()
-                        .and_then(|guard| guard.clone());
-
-                    match build_site_incremental(
+                    match build_into(
                         &theme_str,
                         &input_dir_clone,
                         &output_dir,
                         drafts,
                         Some(&serve_url),
-                        previous_state.as_ref(),
+                        &mut writer,
                     ) {
-                        Ok(new_state) => {
-                            let _ = save_cache(&input_dir_clone, &new_state);
-                            if let Ok(mut guard) = cached_state_clone.lock() {
-                                *guard = Some(new_state);
-                            }
+                        Ok(()) => {
                             if let Ok(mut guard) = error_state_clone.lock() {
                                 *guard = None;
                             }

@@ -99,7 +99,11 @@ pub(crate) fn collect_assets(input_dir: &Path) -> Result<Vec<crate::types::Asset
             continue;
         }
 
-        let relative = path.strip_prefix(&static_dir).unwrap();
+        let relative = path
+            .strip_prefix(&static_dir)
+            .map_err(|_| BambooError::InvalidPath {
+                path: path.to_path_buf(),
+            })?;
 
         assets.push(crate::types::Asset {
             source: path.to_path_buf(),

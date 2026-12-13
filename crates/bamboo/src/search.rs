@@ -1,8 +1,6 @@
 //! Client-side search index generation. Produces a `search-index.json` file
 //! that the Fuse.js-based search page in the default theme consumes.
 
-use std::path::Path;
-
 use serde::Serialize;
 
 use crate::error::Result;
@@ -136,9 +134,9 @@ fn truncate_content(content: &str, max_chars: usize) -> String {
     content.chars().take(max_chars).collect()
 }
 
-/// Writes `search-index.json` into `output_dir`, containing one
+/// Builds `search-index.json`, containing one
 /// [`SearchEntry`] per page and post.
-pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
+pub(crate) fn generate_search_index(site: &Site) -> Result<String> {
     let base_url = site.config.base_url.trim_end_matches('/');
     let mut entries: Vec<SearchEntry> = Vec::new();
 
@@ -208,10 +206,7 @@ pub fn generate_search_index(site: &Site, output_dir: &Path) -> Result<()> {
         }
     }
 
-    let json = serde_json::to_string_pretty(&entries).map_err(std::io::Error::other)?;
-    std::fs::write(output_dir.join("search-index.json"), json)?;
-
-    Ok(())
+    Ok(serde_json::to_string_pretty(&entries).map_err(std::io::Error::other)?)
 }
 
 #[cfg(test)]
@@ -297,12 +292,7 @@ mod tests {
             assets: vec![],
         };
 
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_search_index(&site, output_dir.path()).unwrap();
-
-        let index_path = output_dir.path().join("search-index.json");
-        assert!(index_path.exists());
-        let content = std::fs::read_to_string(&index_path).unwrap();
+        let content = generate_search_index(&site).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
         assert!(entries.is_empty());
 
@@ -318,8 +308,7 @@ mod tests {
             draft: false,
             redirect_from: Vec::new(),
         });
-        generate_search_index(&site, output_dir.path()).unwrap();
-        let content = std::fs::read_to_string(&index_path).unwrap();
+        let content = generate_search_index(&site).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
         assert_eq!(entries[0]["url"], "https://example.com/blog/about-me/");
     }

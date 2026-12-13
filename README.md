@@ -42,7 +42,7 @@ Bamboo transforms markdown content with frontmatter into static HTML sites. It f
 | **Custom Taxonomies** | Define custom taxonomies beyond tags and categories |
 | **Custom Permalinks** | Override output URL via `permalink` frontmatter field |
 | **Cross-References** | Link between content with `{{</* ref "page.md" */>}}` shortcodes |
-| **Incremental Builds** | Only rebuild changed content during development |
+| **Incremental Writes** | `bamboo serve` renders in memory and writes only the files that changed |
 | **Themes** | Built-in default theme with light/dark mode, or use custom themes with overrides |
 
 ## Quick Start
@@ -651,17 +651,24 @@ bamboo-ssg = "0.5.10"
 ```
 
 ```rust
-use bamboo_ssg::{SiteBuilder, ThemeEngine};
+use bamboo_ssg::{OutputWriter, SiteBuilder, ThemeEngine};
 
 let mut builder = SiteBuilder::new("./my-site")
     .base_url("https://example.com")
     .include_drafts(false);
 
 let site = builder.build()?;
+for warning in builder.warnings() {
+    eprintln!("warning: {warning}");
+}
 
 let theme = ThemeEngine::new("default")?;
-theme.render_site(&site, "./dist")?;
+let output = theme.render_site(&site)?;
+let mut writer = OutputWriter::new();
+writer.write(&output, std::path::Path::new("./dist"))?;
 ```
+
+`render_site` returns the whole output in memory. Keep the `OutputWriter` between builds: a later `write` writes only the files that changed and deletes the files that the earlier write made and the new output does not have.
 
 ## License
 

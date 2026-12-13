@@ -1,13 +1,10 @@
 //! RSS 2.0 and Atom feed generation for a built [`Site`].
 
-use crate::error::Result;
 use crate::types::{Collection, Site};
 use crate::xml::escape;
-use std::fs;
-use std::path::Path;
 
-/// Writes an RSS 2.0 feed (`rss.xml`) covering every post to `output_dir`.
-pub fn generate_rss(site: &Site, output_dir: &Path) -> Result<()> {
+/// Builds the RSS 2.0 feed (`rss.xml`) covering every post.
+pub(crate) fn generate_rss(site: &Site) -> String {
     let base_url = site.config.base_url.trim_end_matches('/');
     let language = site.config.language.as_deref().unwrap_or("en");
 
@@ -54,20 +51,18 @@ pub fn generate_rss(site: &Site, output_dir: &Path) -> Result<()> {
         items
     );
 
-    fs::write(output_dir.join("rss.xml"), rss)?;
-
-    Ok(())
+    rss
 }
 
-/// Writes an Atom feed (`atom.xml`) covering every post to `output_dir`.
-pub fn generate_atom(site: &Site, output_dir: &Path) -> Result<()> {
+/// Builds the Atom feed (`atom.xml`) covering every post. With no posts,`n/// `updated` is the Unix epoch, so the same site always gives the same feed.
+pub(crate) fn generate_atom(site: &Site) -> String {
     let base_url = site.config.base_url.trim_end_matches('/');
 
     let updated = site
         .posts
         .first()
         .map(|post| post.date.to_rfc3339())
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        .unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.to_rfc3339());
 
     let mut entries = String::new();
     for post in &site.posts {
@@ -116,18 +111,15 @@ pub fn generate_atom(site: &Site, output_dir: &Path) -> Result<()> {
         entries = entries,
     );
 
-    fs::write(output_dir.join("atom.xml"), atom)?;
-
-    Ok(())
+    atom
 }
 
-/// Writes a per-collection RSS feed to `output_dir/<collection>/rss.xml`.
-pub fn generate_collection_rss(
+/// Builds the RSS feed of one collection (`<collection>/rss.xml`).
+pub(crate) fn generate_collection_rss(
     site: &Site,
     collection_name: &str,
     collection: &Collection,
-    output_dir: &Path,
-) -> Result<()> {
+) -> String {
     let base_url = site.config.base_url.trim_end_matches('/');
     let language = site.config.language.as_deref().unwrap_or("en");
 
@@ -177,20 +169,15 @@ pub fn generate_collection_rss(
         items
     );
 
-    let collection_dir = output_dir.join(collection_name);
-    fs::create_dir_all(&collection_dir)?;
-    fs::write(collection_dir.join("rss.xml"), rss)?;
-
-    Ok(())
+    rss
 }
 
-/// Writes a per-collection Atom feed to `output_dir/<collection>/atom.xml`.
-pub fn generate_collection_atom(
+/// Builds the Atom feed of one collection (`<collection>/atom.xml`).
+pub(crate) fn generate_collection_atom(
     site: &Site,
     collection_name: &str,
     collection: &Collection,
-    output_dir: &Path,
-) -> Result<()> {
+) -> String {
     let base_url = site.config.base_url.trim_end_matches('/');
 
     let updated = collection
@@ -199,7 +186,7 @@ pub fn generate_collection_atom(
         .filter_map(|item| item.content.frontmatter.get_date("date"))
         .max()
         .map(|date| date.to_rfc3339())
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        .unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.to_rfc3339());
 
     let mut entries = String::new();
     for item in &collection.items {
@@ -251,11 +238,7 @@ pub fn generate_collection_atom(
         entries = entries,
     );
 
-    let collection_dir = output_dir.join(collection_name);
-    fs::create_dir_all(&collection_dir)?;
-    fs::write(collection_dir.join("atom.xml"), atom)?;
-
-    Ok(())
+    atom
 }
 
 #[cfg(test)]
@@ -323,10 +306,7 @@ mod tests {
     #[test]
     fn test_rss_basic_structure() {
         let site = test_site_with_post();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_rss(&site, output_dir.path()).unwrap();
-
-        let rss_content = std::fs::read_to_string(output_dir.path().join("rss.xml")).unwrap();
+        let rss_content = generate_rss(&site);
         assert!(rss_content.contains("<?xml version=\"1.0\""));
         assert!(rss_content.contains("<rss version=\"2.0\""));
         assert!(rss_content.contains("<title>Test Blog</title>"));
@@ -337,10 +317,7 @@ mod tests {
     #[test]
     fn test_atom_basic_structure() {
         let site = test_site_with_post();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_atom(&site, output_dir.path()).unwrap();
-
-        let atom_content = std::fs::read_to_string(output_dir.path().join("atom.xml")).unwrap();
+        let atom_content = generate_atom(&site);
         assert!(atom_content.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\""));
         assert!(atom_content.contains("<title>Test Blog</title>"));
         assert!(atom_content.contains("<title>Hello World</title>"));
@@ -351,20 +328,14 @@ mod tests {
     fn test_rss_xml_escaping() {
         let mut site = test_site_with_post();
         site.config.title = "Blog & <Friends>".to_string();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_rss(&site, output_dir.path()).unwrap();
-
-        let rss_content = std::fs::read_to_string(output_dir.path().join("rss.xml")).unwrap();
+        let rss_content = generate_rss(&site);
         assert!(rss_content.contains("Blog &amp; &lt;Friends&gt;"));
     }
 
     #[test]
     fn test_atom_updated_uses_latest_post_date() {
         let site = test_site_with_post();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_atom(&site, output_dir.path()).unwrap();
-
-        let atom_content = std::fs::read_to_string(output_dir.path().join("atom.xml")).unwrap();
+        let atom_content = generate_atom(&site);
         assert!(atom_content.contains("2024-06-15"));
     }
 
@@ -399,10 +370,7 @@ mod tests {
     fn test_collection_rss_structure() {
         let site = test_site_with_post();
         let collection = test_collection();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_collection_rss(&site, "docs", &collection, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("docs/rss.xml")).unwrap();
+        let content = generate_collection_rss(&site, "docs", &collection);
         assert!(content.contains("<title>Test Blog - docs</title>"));
         assert!(content.contains("<title>Introduction</title>"));
         assert!(content.contains("/docs/intro/"));
@@ -414,10 +382,7 @@ mod tests {
     fn test_collection_atom_structure() {
         let site = test_site_with_post();
         let collection = test_collection();
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_collection_atom(&site, "docs", &collection, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("docs/atom.xml")).unwrap();
+        let content = generate_collection_atom(&site, "docs", &collection);
         assert!(content.contains("<title>Test Blog - docs</title>"));
         assert!(content.contains("<title>Introduction</title>"));
         assert!(content.contains("/docs/intro/"));
@@ -446,10 +411,7 @@ mod tests {
                 },
             }],
         };
-        let output_dir = tempfile::TempDir::new().unwrap();
-        generate_collection_rss(&site, "notes", &collection, output_dir.path()).unwrap();
-
-        let content = std::fs::read_to_string(output_dir.path().join("notes/rss.xml")).unwrap();
+        let content = generate_collection_rss(&site, "notes", &collection);
         assert!(content.contains("<title>Note One</title>"));
         assert!(!content.contains("<pubDate>"));
         assert!(content.contains("<description>A note</description>"));

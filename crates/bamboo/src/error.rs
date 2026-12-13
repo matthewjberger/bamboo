@@ -138,6 +138,15 @@ pub enum BambooError {
         message: String,
     },
 
+    /// A CSS or JavaScript file could not be parsed for minification.
+    #[error("Minification error in {path}: {message}")]
+    Minify {
+        /// Output path of the file.
+        path: String,
+        /// Parser message.
+        message: String,
+    },
+
     /// Sass/SCSS compilation failed.
     #[error("Sass compilation error in {path}: {message}")]
     SassCompile {
@@ -163,6 +172,17 @@ pub enum BambooError {
     AmbiguousReference {
         /// The reference as written in the content.
         reference: String,
+    },
+
+    /// A `redirect_from` entry cannot become a redirect page.
+    #[error("redirect_from '{redirect}' of {target} is not valid: {reason}")]
+    InvalidRedirect {
+        /// The `redirect_from` entry as written.
+        redirect: String,
+        /// URL of the content that declares it.
+        target: String,
+        /// Why the entry is not valid.
+        reason: &'static str,
     },
 
     /// A frontmatter field that bamboo reads has the wrong type.

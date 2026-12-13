@@ -1,36 +1,39 @@
-//! The [`ThemeEngine`] that renders a [`Site`] to disk
+//! The [`ThemeEngine`] that renders a [`Site`] into a [`SiteOutput`]
 //! using Tera templates from the built-in default theme (embedded via
 //! `include_str!`) or a user-supplied theme directory.
 
-use crate::assets::AssetConfig;
+use crate::assets::{AssetConfig, process_assets};
 use crate::builtin_theme;
-use crate::error::Result;
+use crate::error::{BambooError, IoContext, Result};
 use crate::feeds;
 use crate::images;
+use crate::output::{OutputFile, SiteOutput, path_key};
 use crate::redirects;
 use crate::search;
 use crate::sitemap;
+use crate::taxonomy::render_all_taxonomies;
 use crate::theme_filters::register_custom_filters;
 use crate::theme_render::{
-    copy_assets, render_404, render_collection, render_index, render_page, render_pagination,
-    render_post, render_search, site_metadata,
+    base_context, render_collections, render_not_found, render_pages, render_post_listing,
+    render_posts, render_search,
 };
 use crate::types::Site;
-use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tera::Tera;
 use walkdir::WalkDir;
 
-/// Renders a loaded [`Site`] to disk using Tera templates from a theme.
+/// Renders a loaded [`Site`] into a [`SiteOutput`] using Tera templates from a
+/// theme.
 ///
 /// # Example
 ///
 /// ```no_run
-/// use bamboo_ssg::{SiteBuilder, ThemeEngine};
+/// use bamboo_ssg::{OutputWriter, SiteBuilder, ThemeEngine};
 /// let site = SiteBuilder::new("./my-site").build()?;
 /// let engine = ThemeEngine::new("default")?;
-/// engine.render_site(&site, std::path::Path::new("./dist"))?;
+/// let output = engine.render_site(&site)?;
+/// OutputWriter::new().write(&output, std::path::Path::new("./dist"))?;
 /// # Ok::<_, bamboo_ssg::BambooError>(())
 /// ```
 pub struct ThemeEngine {
@@ -52,7 +55,7 @@ impl ThemeEngine {
         } else if theme == "default" {
             Self::builtin_default()
         } else {
-            Err(crate::error::BambooError::ThemeNotFound {
+            Err(BambooError::ThemeNotFound {
                 name: theme.to_string(),
             })
         }
@@ -68,42 +71,41 @@ impl ThemeEngine {
     }
 
     fn apply_overrides(&mut self, override_dir: &Path) -> Result<()> {
-        let templates_dir = override_dir.join("templates");
-        if !templates_dir.exists() {
-            return Ok(());
-        }
-
-        for entry in WalkDir::new(&templates_dir)
-            .min_depth(1)
-            .into_iter()
-            .filter_map(|entry| entry.ok())
-        {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if path
-                .extension()
-                .map(|extension| extension != "html")
-                .unwrap_or(true)
-            {
-                continue;
-            }
-            let relative = path.strip_prefix(&templates_dir).map_err(|_| {
-                crate::error::BambooError::InvalidPath {
-                    path: path.to_path_buf(),
-                }
-            })?;
-            let template_name = relative.to_string_lossy().replace('\\', "/");
-            let content = fs::read_to_string(path)?;
-            self.tera.add_raw_template(&template_name, &content)?;
-        }
-
         let static_dir = override_dir.join("static");
-        if static_dir.exists() {
+        if static_dir.is_dir() {
             self.override_static_dir = Some(static_dir);
         }
 
+        let templates_dir = override_dir.join("templates");
+        if !templates_dir.is_dir() {
+            return Ok(());
+        }
+
+        let mut templates = Vec::new();
+        for entry in WalkDir::new(&templates_dir).min_depth(1) {
+            let entry = entry.map_err(|error| BambooError::WalkDir {
+                path: templates_dir.clone(),
+                message: error.to_string(),
+            })?;
+            let path = entry.path();
+            if !entry.file_type().is_file()
+                || path.extension().is_none_or(|extension| extension != "html")
+            {
+                continue;
+            }
+            let relative =
+                path.strip_prefix(&templates_dir)
+                    .map_err(|_| BambooError::InvalidPath {
+                        path: path.to_path_buf(),
+                    })?;
+            let content = fs::read_to_string(path).io_context("reading template", path)?;
+            templates.push((path_key(relative), content));
+        }
+        self.tera.add_raw_templates(
+            templates
+                .iter()
+                .map(|(name, content)| (name.as_str(), content.as_str())),
+        )?;
         Ok(())
     }
 
@@ -146,219 +148,122 @@ impl ThemeEngine {
         })
     }
 
-    /// Renders every page, post, collection item, taxonomy page, feed, and
-    /// sitemap into `output_dir`. Performs a full build.
-    pub fn render_site(&self, site: &Site, output_dir: &Path) -> Result<()> {
-        self.render_site_with_targets(site, output_dir, None)
-    }
+    /// Renders the whole site into a [`SiteOutput`]: every page, post,
+    /// collection, taxonomy page, feed, the sitemap, the search index,
+    /// redirects, static files, responsive image variants and processed
+    /// assets. Nothing is written to disk. Use an
+    /// [`OutputWriter`](crate::OutputWriter) to write the result.
+    pub fn render_site(&self, site: &Site) -> Result<SiteOutput> {
+        let base = base_context(site);
+        let tera = &self.tera;
 
-    /// Incremental variant of [`ThemeEngine::render_site`]. Only writes
-    /// output for the [`RenderTarget`](crate::cache::RenderTarget)s listed in
-    /// `targets`; use [`resolve_targets`](crate::cache::resolve_targets) to
-    /// compute the set.
-    pub fn render_site_with_targets(
-        &self,
-        site: &Site,
-        output_dir: &Path,
-        targets: Option<&std::collections::HashSet<crate::cache::RenderTarget>>,
-    ) -> Result<()> {
-        use crate::cache::{
-            RenderTarget, should_render, should_render_any_collection, should_render_any_page,
-            should_render_any_post,
-        };
+        let (listing, (pages, posts)) = rayon::join(
+            || render_post_listing(tera, site, &base),
+            || {
+                rayon::join(
+                    || render_pages(tera, site, &base),
+                    || render_posts(tera, site, &base),
+                )
+            },
+        );
+        let (collections, taxonomies) = rayon::join(
+            || render_collections(tera, site, &base),
+            || render_all_taxonomies(tera, site, &base),
+        );
 
-        let render_all =
-            targets.is_none() || targets.is_some_and(|t| t.contains(&RenderTarget::All));
-
-        fs::create_dir_all(output_dir)?;
-
-        if render_all && self.is_builtin_default {
-            fs::write(output_dir.join("style.css"), builtin_theme::STYLESHEET)?;
+        let mut output = SiteOutput::default();
+        if self.is_builtin_default {
+            output.insert_text("style.css", builtin_theme::STYLESHEET.to_string());
         }
-
-        if render_all
-            || targets.is_some_and(|t| should_render(t, &RenderTarget::Page("index".to_string())))
+        for (path, html) in listing?
+            .into_iter()
+            .chain(pages?)
+            .chain(posts?)
+            .chain(collections?)
+            .chain(taxonomies?)
+            .chain([
+                render_not_found(tera, site, &base)?,
+                render_search(tera, &base)?,
+            ])
         {
-            render_index(&self.tera, site, output_dir)?;
+            output.insert_text(path, html);
         }
 
-        if render_all {
-            site.pages
-                .par_iter()
-                .filter(|page| page.content.slug != "404")
-                .try_for_each(|page| render_page(&self.tera, site, page, output_dir))?;
-        } else if let Some(target_set) = targets
-            && should_render_any_page(target_set)
+        for static_dir in [&self.theme_static_dir, &self.override_static_dir]
+            .into_iter()
+            .flatten()
         {
-            site.pages
-                .par_iter()
-                .filter(|page| {
-                    page.content.slug != "404"
-                        && should_render(target_set, &RenderTarget::Page(page.content.slug.clone()))
-                })
-                .try_for_each(|page| render_page(&self.tera, site, page, output_dir))?;
+            add_static_dir(&mut output, static_dir)?;
+        }
+        for asset in &site.assets {
+            output.insert(
+                path_key(&asset.dest),
+                OutputFile::Copy(asset.source.clone()),
+            );
         }
 
-        let post_tuples: Vec<_> = site
-            .posts
-            .iter()
-            .enumerate()
-            .map(|(index, post)| {
-                let prev_post = if index + 1 < site.posts.len() {
-                    Some(&site.posts[index + 1])
-                } else {
-                    None
-                };
-                let next_post = if index > 0 {
-                    Some(&site.posts[index - 1])
-                } else {
-                    None
-                };
-                (post, prev_post, next_post)
-            })
-            .collect();
+        output.insert_text("rss.xml", feeds::generate_rss(site));
+        output.insert_text("atom.xml", feeds::generate_atom(site));
+        let mut collection_names: Vec<&String> = site.collections.keys().collect();
+        collection_names.sort();
+        for name in collection_names {
+            let collection = &site.collections[name];
+            output.insert_text(
+                format!("{name}/rss.xml"),
+                feeds::generate_collection_rss(site, name, collection),
+            );
+            output.insert_text(
+                format!("{name}/atom.xml"),
+                feeds::generate_collection_atom(site, name, collection),
+            );
+        }
+        output.insert_text("sitemap.xml", sitemap::generate_sitemap(site));
+        output.insert_text("search-index.json", search::generate_search_index(site)?);
+        redirects::add_redirects(site, &mut output)?;
 
-        if render_all {
-            post_tuples
-                .par_iter()
-                .try_for_each(|(post, prev_post, next_post)| {
-                    render_post(&self.tera, site, post, *prev_post, *next_post, output_dir)
-                })?;
-        } else if let Some(target_set) = targets
-            && should_render_any_post(target_set)
-        {
-            post_tuples
-                .par_iter()
-                .filter(|(post, _, _)| {
-                    should_render(target_set, &RenderTarget::Post(post.content.slug.clone()))
-                })
-                .try_for_each(|(post, prev_post, next_post)| {
-                    render_post(&self.tera, site, post, *prev_post, *next_post, output_dir)
-                })?;
+        if let Some(ref image_config) = site.config.images {
+            let manifest = images::add_image_variants(&mut output, image_config)?;
+            images::apply_srcset(&mut output, &manifest, &site.config.base_url)?;
         }
 
-        if render_all {
-            site.collections
-                .par_iter()
-                .try_for_each(|(name, collection)| {
-                    render_collection(&self.tera, site, name, collection, output_dir)
-                })?;
-        } else if let Some(target_set) = targets
-            && should_render_any_collection(target_set)
-        {
-            site.collections
-                .par_iter()
-                .filter(|(name, _)| {
-                    should_render(target_set, &RenderTarget::Collection(name.to_string()))
-                })
-                .try_for_each(|(name, collection)| {
-                    render_collection(&self.tera, site, name, collection, output_dir)
-                })?;
-        }
-
-        if render_all || targets.is_some_and(|t| should_render(t, &RenderTarget::Pagination)) {
-            render_pagination(&self.tera, site, output_dir)?;
-        }
-
-        if render_all || targets.is_some_and(|t| t.contains(&RenderTarget::AllTaxonomies)) {
-            let metadata = site_metadata(site);
-            crate::taxonomy::render_all_taxonomies(&self.tera, site, &metadata, output_dir)?;
-        }
-
-        if render_all {
-            render_404(&self.tera, site, output_dir)?;
-        }
-
-        if render_all || targets.is_some_and(|t| should_render(t, &RenderTarget::SearchIndex)) {
-            render_search(&self.tera, site, output_dir)?;
-        }
-
-        if render_all {
-            self.copy_theme_static(output_dir)?;
-            copy_assets(&site.assets, output_dir)?;
-        }
-
-        if render_all || targets.is_some_and(|t| should_render(t, &RenderTarget::Feeds)) {
-            feeds::generate_rss(site, output_dir)?;
-            feeds::generate_atom(site, output_dir)?;
-            for (name, collection) in &site.collections {
-                feeds::generate_collection_rss(site, name, collection, output_dir)?;
-                feeds::generate_collection_atom(site, name, collection, output_dir)?;
-            }
-        }
-
-        if render_all || targets.is_some_and(|t| should_render(t, &RenderTarget::Sitemap)) {
-            sitemap::generate_sitemap(site, output_dir)?;
-        }
-
-        if render_all {
-            redirects::generate_redirects(site, output_dir)?;
-        }
-
-        if render_all || targets.is_some_and(|t| should_render(t, &RenderTarget::SearchIndex)) {
-            search::generate_search_index(site, output_dir)?;
-        }
-
-        if let Some(ref image_config) = site.config.images
-            && render_all
-        {
-            let manifest = images::process_images(output_dir, image_config)?;
-            images::apply_srcset_to_html(output_dir, &manifest)?;
-        }
-
-        if render_all {
-            let mut sass_load_paths = Vec::new();
-            if let Some(ref static_dir) = self.theme_static_dir {
-                sass_load_paths.push(static_dir.clone());
-            }
-            if let Some(ref override_dir) = self.override_static_dir {
-                sass_load_paths.push(override_dir.clone());
-            }
-
-            let asset_config = AssetConfig {
-                minify: site.config.minify,
-                fingerprint: site.config.fingerprint,
-                base_url: site.config.base_url.clone(),
-                sass_load_paths,
-            };
-            crate::assets::process_assets(output_dir, &asset_config)?;
-        }
-
-        Ok(())
-    }
-
-    fn copy_theme_static(&self, output_dir: &Path) -> Result<()> {
-        self.copy_static_dir(&self.theme_static_dir, output_dir)?;
-        self.copy_static_dir(&self.override_static_dir, output_dir)?;
-        Ok(())
-    }
-
-    fn copy_static_dir(&self, static_dir: &Option<PathBuf>, output_dir: &Path) -> Result<()> {
-        if let Some(static_dir) = static_dir {
-            for entry in WalkDir::new(static_dir)
-                .min_depth(1)
+        let asset_config = AssetConfig {
+            minify: site.config.minify,
+            fingerprint: site.config.fingerprint,
+            base_url: site.config.base_url.clone(),
+            sass_load_paths: [&self.theme_static_dir, &self.override_static_dir]
                 .into_iter()
-                .filter_map(|entry| entry.ok())
-            {
-                let path = entry.path();
+                .flatten()
+                .cloned()
+                .collect(),
+        };
+        process_assets(&mut output, &asset_config)?;
 
-                if !path.is_file() {
-                    continue;
-                }
-
-                let relative = path.strip_prefix(static_dir).unwrap();
-                let dest = output_dir.join(relative);
-
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-
-                fs::copy(path, &dest)?;
-            }
-        }
-
-        Ok(())
+        Ok(output)
     }
+}
+
+fn add_static_dir(output: &mut SiteOutput, static_dir: &Path) -> Result<()> {
+    for entry in WalkDir::new(static_dir).min_depth(1) {
+        let entry = entry.map_err(|error| BambooError::WalkDir {
+            path: static_dir.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative =
+            entry
+                .path()
+                .strip_prefix(static_dir)
+                .map_err(|_| BambooError::InvalidPath {
+                    path: entry.path().to_path_buf(),
+                })?;
+        output.insert(
+            path_key(relative),
+            OutputFile::Copy(entry.path().to_path_buf()),
+        );
+    }
+    Ok(())
 }
 
 fn escape_glob_path(path: &str) -> String {
@@ -416,31 +321,30 @@ fn is_direct_child_of_root(path: &Path) -> bool {
 /// directory itself. Safe to call on a non-existent path.
 pub fn clean_output_dir(output_dir: &Path) -> Result<()> {
     if output_dir.exists() {
-        let canonical =
-            output_dir
-                .canonicalize()
-                .map_err(|_| crate::error::BambooError::InvalidPath {
-                    path: output_dir.to_path_buf(),
-                })?;
+        let canonical = output_dir
+            .canonicalize()
+            .map_err(|_| BambooError::InvalidPath {
+                path: output_dir.to_path_buf(),
+            })?;
         if is_filesystem_root(&canonical) {
-            return Err(crate::error::BambooError::InvalidPath {
+            return Err(BambooError::InvalidPath {
                 path: output_dir.to_path_buf(),
             });
         }
         if is_direct_child_of_root(&canonical) {
-            return Err(crate::error::BambooError::InvalidPath {
+            return Err(BambooError::InvalidPath {
                 path: output_dir.to_path_buf(),
             });
         }
         if let Some(home) = dirs_home()
             && canonical == home.canonicalize().unwrap_or(home)
         {
-            return Err(crate::error::BambooError::InvalidPath {
+            return Err(BambooError::InvalidPath {
                 path: output_dir.to_path_buf(),
             });
         }
         if canonical.join("bamboo.toml").exists() {
-            return Err(crate::error::BambooError::InvalidPath {
+            return Err(BambooError::InvalidPath {
                 path: output_dir.to_path_buf(),
             });
         }
@@ -448,7 +352,7 @@ pub fn clean_output_dir(output_dir: &Path) -> Result<()> {
             && let Ok(canonical_current) = current_dir.canonicalize()
             && canonical == canonical_current
         {
-            return Err(crate::error::BambooError::InvalidPath {
+            return Err(BambooError::InvalidPath {
                 path: output_dir.to_path_buf(),
             });
         }
@@ -577,7 +481,9 @@ mod tests {
 
         let output_dir = tempfile::TempDir::new().unwrap();
         let engine = ThemeEngine::new("default").unwrap();
-        engine.render_site(&site, output_dir.path()).unwrap();
+        crate::output::OutputWriter::new()
+            .write(&engine.render_site(&site).unwrap(), output_dir.path())
+            .unwrap();
 
         assert!(output_dir.path().join("index.html").exists());
         assert!(output_dir.path().join("404.html").exists());
@@ -669,7 +575,9 @@ mod tests {
 
         let output_dir = tempfile::TempDir::new().unwrap();
         let engine = ThemeEngine::new("default").unwrap();
-        engine.render_site(&site, output_dir.path()).unwrap();
+        crate::output::OutputWriter::new()
+            .write(&engine.render_site(&site).unwrap(), output_dir.path())
+            .unwrap();
 
         assert!(output_dir.path().join("about/index.html").exists());
         assert!(output_dir.path().join("posts/hello/index.html").exists());
@@ -751,7 +659,9 @@ mod tests {
 
         let output_dir = tempfile::TempDir::new().unwrap();
         let engine = ThemeEngine::new("default").unwrap();
-        engine.render_site(&site, output_dir.path()).unwrap();
+        crate::output::OutputWriter::new()
+            .write(&engine.render_site(&site).unwrap(), output_dir.path())
+            .unwrap();
 
         assert!(output_dir.path().join("page/2/index.html").exists());
         assert!(output_dir.path().join("page/3/index.html").exists());
@@ -818,7 +728,9 @@ mod tests {
 
         let output_dir = tempfile::TempDir::new().unwrap();
         let engine = ThemeEngine::new("default").unwrap();
-        engine.render_site(&site, output_dir.path()).unwrap();
+        crate::output::OutputWriter::new()
+            .write(&engine.render_site(&site).unwrap(), output_dir.path())
+            .unwrap();
 
         assert!(output_dir.path().join("docs/index.html").exists());
         assert!(output_dir.path().join("docs/page/2/index.html").exists());
