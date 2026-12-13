@@ -97,16 +97,16 @@ impl ShortcodeProcessor {
         if !partials_dir.is_dir() {
             return Ok(());
         }
-        for entry in walkdir::WalkDir::new(&partials_dir)
-            .min_depth(1)
-            .into_iter()
-            .filter_map(|entry| entry.ok())
-        {
+        let mut partials = Vec::new();
+        for entry in walkdir::WalkDir::new(&partials_dir).min_depth(1) {
+            let entry = entry.map_err(|error| BambooError::WalkDir {
+                path: partials_dir.clone(),
+                message: error.to_string(),
+            })?;
             let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if path.extension().and_then(|extension| extension.to_str()) != Some("html") {
+            if !entry.file_type().is_file()
+                || path.extension().and_then(|extension| extension.to_str()) != Some("html")
+            {
                 continue;
             }
             let relative =
@@ -115,11 +115,14 @@ impl ShortcodeProcessor {
                         path: path.to_path_buf(),
                     })?;
             let template_name = relative.to_string_lossy().replace('\\', "/");
-            let content = std::fs::read_to_string(path)?;
-            self.tera
-                .add_raw_template(&template_name, &content)
-                .map_err(BambooError::Template)?;
+            let content = std::fs::read_to_string(path).io_context("reading partial", path)?;
+            partials.push((template_name, content));
         }
+        self.tera.add_raw_templates(
+            partials
+                .iter()
+                .map(|(name, content)| (name.as_str(), content.as_str())),
+        )?;
         Ok(())
     }
 

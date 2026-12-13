@@ -161,7 +161,7 @@ impl MarkdownRenderer {
                             block.language.as_deref(),
                             &self.syntax_set,
                             theme,
-                        );
+                        )?;
                         events.push(Event::Html(CowStr::from(html)));
                     }
                 }
@@ -306,10 +306,10 @@ fn render_code_block(
     lang: Option<&str>,
     syntax_set: &SyntaxSet,
     theme: &Theme,
-) -> String {
+) -> Result<String> {
     let syntax = lang.and_then(|name| syntax_set.find_syntax_by_token(name));
     let inner = match syntax {
-        Some(syntax) => highlight_lines(content, syntax, syntax_set, theme),
+        Some(syntax) => highlight_lines(content, syntax, syntax_set, theme)?,
         None => wrap_plain_lines(content),
     };
     let background = theme.settings.background.unwrap_or(Color {
@@ -336,7 +336,7 @@ fn render_code_block(
         Some(name) => format!(" class=\"language-{}\"", escape_html(name)),
         None => String::new(),
     };
-    format!(
+    Ok(format!(
         "<div class=\"bamboo-code-block\" data-bamboo-code{lang_attr}>\
 <div class=\"bamboo-code-toolbar\">\
 <button type=\"button\" class=\"bamboo-code-button\" data-bamboo-line-toggle aria-label=\"Toggle line numbers\" aria-pressed=\"false\" title=\"Toggle line numbers\">{LINE_NUMBERS_ICON}</button>\
@@ -344,7 +344,7 @@ fn render_code_block(
 </div>\
 <pre style=\"{pre_style}\"><code{code_class}>{inner}</code></pre>\
 </div>"
-    )
+    ))
 }
 
 fn highlight_lines(
@@ -352,26 +352,23 @@ fn highlight_lines(
     syntax: &SyntaxReference,
     syntax_set: &SyntaxSet,
     theme: &Theme,
-) -> String {
+) -> Result<String> {
+    let highlight_error = |error: syntect::Error| BambooError::SyntaxHighlight {
+        language: syntax.name.clone(),
+        message: error.to_string(),
+    };
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut output = String::with_capacity(content.len() * 4);
     for line in LinesWithEndings::from(content) {
         output.push_str("<span class=\"bamboo-line\">");
-        match highlighter.highlight_line(line, syntax_set) {
-            Ok(regions) => {
-                let _ = append_highlighted_html_for_styled_line(
-                    &regions[..],
-                    IncludeBackground::No,
-                    &mut output,
-                );
-            }
-            Err(_) => {
-                output.push_str(&escape_html(line));
-            }
-        }
+        let regions = highlighter
+            .highlight_line(line, syntax_set)
+            .map_err(highlight_error)?;
+        append_highlighted_html_for_styled_line(&regions[..], IncludeBackground::No, &mut output)
+            .map_err(highlight_error)?;
         output.push_str("</span>");
     }
-    output
+    Ok(output)
 }
 
 fn wrap_plain_lines(content: &str) -> String {

@@ -138,6 +138,15 @@ pub enum BambooError {
         message: String,
     },
 
+    /// syntect failed to highlight a fenced code block.
+    #[error("Syntax highlighting failed for a {language} code block: {message}")]
+    SyntaxHighlight {
+        /// Name of the syntax used for the block.
+        language: String,
+        /// syntect message.
+        message: String,
+    },
+
     /// A CSS or JavaScript file could not be parsed for minification.
     #[error("Minification error in {path}: {message}")]
     Minify {

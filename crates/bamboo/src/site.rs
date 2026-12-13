@@ -35,16 +35,21 @@ struct SourcePath {
     kind: SourceKind,
 }
 
+enum ContentKind {
+    Page,
+    Post { date: DateTime<Utc> },
+    CollectionItem { collection: String },
+}
+
 struct Source {
     path: PathBuf,
     relative: PathBuf,
-    kind: SourceKind,
+    kind: ContentKind,
     frontmatter: Frontmatter,
     raw_content: String,
     fields: KnownFields,
     route: Route,
     title: String,
-    date: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -269,19 +274,19 @@ impl SiteBuilder {
     }
 
     fn render_sources(&self, sources: Vec<Source>) -> Result<LoadedContent> {
-        let rendered: Vec<(SourceKind, Content, Source)> = sources
+        let rendered: Vec<(Content, Source)> = sources
             .into_par_iter()
             .map(|mut source| {
                 let content = self.build_content(&mut source)?;
-                Ok((source.kind.clone(), content, source))
+                Ok((content, source))
             })
             .collect::<Result<Vec<_>>>()?;
 
         let mut loaded = LoadedContent::default();
-        for (kind, content, source) in rendered {
-            let Source { fields, date, .. } = source;
+        for (content, source) in rendered {
+            let Source { fields, kind, .. } = source;
             match kind {
-                SourceKind::Page => {
+                ContentKind::Page => {
                     let page = Page {
                         content,
                         draft: fields.draft,
@@ -293,7 +298,7 @@ impl SiteBuilder {
                         loaded.pages.push(page);
                     }
                 }
-                SourceKind::Post => {
+                ContentKind::Post { date } => {
                     let taxonomies_map = fields.taxonomies;
                     let tags = taxonomies_map.get("tags").cloned().unwrap_or_default();
                     let categories = taxonomies_map
@@ -302,7 +307,7 @@ impl SiteBuilder {
                         .unwrap_or_default();
                     loaded.posts.push(Post {
                         content,
-                        date: date.unwrap_or_default(),
+                        date,
                         draft: fields.draft,
                         tags,
                         categories,
@@ -310,7 +315,7 @@ impl SiteBuilder {
                         redirect_from: fields.redirect_from,
                     });
                 }
-                SourceKind::CollectionItem { collection } => {
+                ContentKind::CollectionItem { collection } => {
                     loaded
                         .collections
                         .entry(collection.clone())
@@ -385,8 +390,8 @@ fn read_source(
     let (frontmatter, raw_content) = extract_frontmatter(&file_content, &path)?;
     let (fields, warnings) = KnownFields::read(&frontmatter, &path, taxonomy_names)?;
 
-    let (slug, date) = match &kind {
-        SourceKind::Page => (page_slug(&relative), None),
+    let (slug, content_kind) = match &kind {
+        SourceKind::Page => (page_slug(&relative), ContentKind::Page),
         SourceKind::Post => {
             let (slug, filename_date) = post_slug_and_date(&relative);
             let Some(date_text) = filename_date.or_else(|| fields.date.clone()) else {
@@ -397,11 +402,16 @@ fn read_source(
             };
             let date = parse_content_date(&date_text)
                 .ok_or_else(|| BambooError::InvalidDate { path: path.clone() })?;
-            (slug, Some(date))
+            (slug, ContentKind::Post { date })
         }
         SourceKind::CollectionItem { collection } => {
             let within_collection = relative.strip_prefix(collection).unwrap_or(&relative);
-            (collection_item_slug(within_collection), None)
+            (
+                collection_item_slug(within_collection),
+                ContentKind::CollectionItem {
+                    collection: collection.clone(),
+                },
+            )
         }
     };
 
@@ -415,13 +425,12 @@ fn read_source(
         Source {
             path,
             relative,
-            kind,
+            kind: content_kind,
             frontmatter,
             raw_content,
             fields,
             route,
             title,
-            date,
         },
         warnings,
     ))
