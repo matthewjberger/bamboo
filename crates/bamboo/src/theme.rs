@@ -269,8 +269,8 @@ impl ThemeEngine {
 
     /// Incremental variant of [`ThemeEngine::render_site`]. Only writes
     /// output for the [`RenderTarget`](crate::cache::RenderTarget)s listed in
-    /// `targets`; use [`classify_changes`](crate::cache::classify_changes) +
-    /// [`expand_targets`](crate::cache::expand_targets) to compute the set.
+    /// `targets`; use [`resolve_targets`](crate::cache::resolve_targets) to
+    /// compute the set.
     pub fn render_site_with_targets(
         &self,
         site: &Site,

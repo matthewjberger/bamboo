@@ -3,8 +3,9 @@ use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use axum::middleware::{self, Next};
 use bamboo_ssg::{
-    BuildState, SiteBuilder, ThemeEngine, classify_changes, clean_output_dir,
-    compute_content_hashes, expand_targets, load_cache, save_cache, validate_internal_links,
+    BuildState, RenderTarget, Site, SiteBuilder, ThemeEngine, clean_output_dir,
+    compute_content_hashes, compute_content_signatures, load_cache, resolve_targets, save_cache,
+    validate_internal_links,
 };
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use std::fs;
@@ -164,34 +165,8 @@ pub fn build_site(
     println!("Building site...");
     let start = Instant::now();
 
-    let mut builder = SiteBuilder::new(input_dir).include_drafts(drafts);
-
-    if let Some(url) = base_url {
-        builder = builder.base_url(url);
-    }
-
-    let mut shortcode_dirs = Vec::new();
-    let site_shortcodes = input_dir.join("templates").join("shortcodes");
-    if site_shortcodes.is_dir() {
-        shortcode_dirs.push(site_shortcodes);
-    }
-    let theme_path = std::path::Path::new(theme);
-    let theme_shortcodes = theme_path.join("templates").join("shortcodes");
-    if theme_shortcodes.is_dir() {
-        shortcode_dirs.push(theme_shortcodes);
-    }
-    if !shortcode_dirs.is_empty() {
-        builder = builder.shortcode_dirs(&shortcode_dirs)?;
-    }
-    let theme_templates = theme_path.join("templates");
-    if theme_templates.is_dir() {
-        builder = builder.theme_templates_dir(&theme_templates);
-    }
-
-    let site = builder.build()?;
-
-    let override_dir = input_dir.to_path_buf();
-    let theme_engine = ThemeEngine::new_with_overrides(theme, &override_dir)?;
+    let site = load_site(theme, input_dir, drafts, base_url)?;
+    let theme_engine = ThemeEngine::new_with_overrides(theme, input_dir)?;
     theme_engine.render_site(&site, output)?;
 
     let elapsed = start.elapsed();
@@ -228,36 +203,68 @@ fn build_site_incremental(
 ) -> std::result::Result<BuildState, Box<dyn std::error::Error>> {
     let start = Instant::now();
 
-    let new_hashes = compute_content_hashes(input)?;
+    let content_hashes = compute_content_hashes(input, theme_directory(theme))?;
+    let previous_state = cached_state.filter(|_| output.join("index.html").exists());
 
-    let targets = if let Some(previous_state) = cached_state {
-        let classification = classify_changes(&previous_state.content_hashes, &new_hashes);
-        let target_set = expand_targets(&classification);
-        if target_set.is_empty() {
-            println!("No changes detected, skipping rebuild.");
-            return Ok(BuildState {
-                content_hashes: new_hashes,
-            });
-        }
-        if target_set.contains(&bamboo_ssg::RenderTarget::All) {
-            clean_output_dir(output)?;
-        }
-        Some(target_set)
-    } else {
-        None
-    };
-
-    let is_incremental = targets.is_some()
-        && !targets
-            .as_ref()
-            .is_some_and(|t| t.contains(&bamboo_ssg::RenderTarget::All));
-
-    if is_incremental {
-        println!("Incremental rebuild...");
-    } else {
-        println!("Building site...");
+    if let Some(previous) = previous_state
+        && previous.content_hashes == content_hashes
+    {
+        println!("No changes detected, skipping rebuild.");
+        return Ok(previous.clone());
     }
 
+    let site = load_site(theme, input, drafts, base_url)?;
+    let state = BuildState {
+        content_hashes,
+        content_signatures: compute_content_signatures(&site)?,
+    };
+
+    let targets = previous_state.map(|previous| resolve_targets(previous, &state, &site));
+    if targets.as_ref().is_some_and(|targets| targets.is_empty()) {
+        println!("No changes detected, skipping rebuild.");
+        return Ok(state);
+    }
+
+    let full_render = targets
+        .as_ref()
+        .is_none_or(|targets| targets.contains(&RenderTarget::All));
+
+    if full_render {
+        println!("Building site...");
+        if previous_state.is_some() {
+            clean_output_dir(output)?;
+        }
+    } else {
+        println!("Incremental rebuild...");
+    }
+
+    let theme_engine = ThemeEngine::new_with_overrides(theme, input)?;
+    let render_targets = if full_render { None } else { targets.as_ref() };
+    theme_engine.render_site_with_targets(&site, output, render_targets)?;
+
+    let elapsed = start.elapsed();
+    println!(
+        "Built {} pages, {} posts to {} in {:.2?}",
+        site.pages.len(),
+        site.posts.len(),
+        output.display(),
+        elapsed
+    );
+
+    Ok(state)
+}
+
+fn theme_directory(theme: &str) -> Option<&Path> {
+    let path = Path::new(theme);
+    path.is_dir().then_some(path)
+}
+
+fn load_site(
+    theme: &str,
+    input: &Path,
+    drafts: bool,
+    base_url: Option<&str>,
+) -> Result<Site, Box<dyn std::error::Error>> {
     let mut builder = SiteBuilder::new(input).include_drafts(drafts);
 
     if let Some(url) = base_url {
@@ -269,37 +276,21 @@ fn build_site_incremental(
     if site_shortcodes.is_dir() {
         shortcode_dirs.push(site_shortcodes);
     }
-    let theme_path = std::path::Path::new(theme);
-    let theme_shortcodes = theme_path.join("templates").join("shortcodes");
-    if theme_shortcodes.is_dir() {
-        shortcode_dirs.push(theme_shortcodes);
+    if let Some(theme_path) = theme_directory(theme) {
+        let theme_shortcodes = theme_path.join("templates").join("shortcodes");
+        if theme_shortcodes.is_dir() {
+            shortcode_dirs.push(theme_shortcodes);
+        }
+        let theme_templates = theme_path.join("templates");
+        if theme_templates.is_dir() {
+            builder = builder.theme_templates_dir(&theme_templates);
+        }
     }
     if !shortcode_dirs.is_empty() {
         builder = builder.shortcode_dirs(&shortcode_dirs)?;
     }
-    let theme_templates = theme_path.join("templates");
-    if theme_templates.is_dir() {
-        builder = builder.theme_templates_dir(&theme_templates);
-    }
 
-    let site = builder.build()?;
-
-    let override_dir = input.to_path_buf();
-    let theme_engine = ThemeEngine::new_with_overrides(theme, &override_dir)?;
-    theme_engine.render_site_with_targets(&site, output, targets.as_ref())?;
-
-    let elapsed = start.elapsed();
-    println!(
-        "Built {} pages, {} posts to {} in {:.2?}",
-        site.pages.len(),
-        site.posts.len(),
-        output.display(),
-        elapsed
-    );
-
-    Ok(BuildState {
-        content_hashes: new_hashes,
-    })
+    Ok(builder.build()?)
 }
 
 pub async fn serve_site(

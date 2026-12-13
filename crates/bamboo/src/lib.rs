@@ -55,8 +55,8 @@ pub mod types;
 pub mod xml;
 
 pub use cache::{
-    BuildState, ChangeClassification, RenderTarget, classify_changes, compute_content_hashes,
-    expand_targets, load_cache, save_cache, should_render,
+    BuildState, RenderTarget, compute_content_hashes, compute_content_signatures, load_cache,
+    resolve_targets, save_cache, should_render,
 };
 pub use error::{BambooError, IoContext, Result};
 pub use links::{LinkWarning, validate_internal_links};
