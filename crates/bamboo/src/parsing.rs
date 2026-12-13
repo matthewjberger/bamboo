@@ -305,14 +305,14 @@ fn content_path_to_url_path(path_part: &str) -> String {
         return directories.join("/");
     }
 
-    let in_posts = directories == ["posts"];
-    let file_slug = if in_posts {
-        parse_date_from_filename(filename)
+    if directories.first() == Some(&"posts") {
+        let post_slug = parse_date_from_filename(filename)
             .map(|(_, slug)| slug)
-            .unwrap_or_else(|| filename.strip_suffix(".md").unwrap_or(filename).to_string())
-    } else {
-        filename.strip_suffix(".md").unwrap_or(filename).to_string()
-    };
+            .unwrap_or_else(|| filename.strip_suffix(".md").unwrap_or(filename).to_string());
+        return format!("posts/{post_slug}");
+    }
+
+    let file_slug = filename.strip_suffix(".md").unwrap_or(filename).to_string();
 
     if directories.is_empty() {
         file_slug
@@ -928,6 +928,17 @@ mod tests {
         assert!(output.html.contains(
             "href=\"https://example.com/posts/build-your-own-ecs-archetype-storage/#storage\""
         ));
+    }
+
+    #[test]
+    fn test_internal_nested_post_link_uses_post_url() {
+        let input = "[old](@/posts/2023/2023-04-01-old-post.md)";
+        let output = render_with_base_url(input, "https://example.com");
+        assert!(
+            output
+                .html
+                .contains("href=\"https://example.com/posts/old-post/\"")
+        );
     }
 
     #[test]

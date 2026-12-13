@@ -191,6 +191,10 @@ Your content here...
 
 Posts can embed dates in filenames: `2024-01-15-hello-world.md` extracts date `2024-01-15` and slug `hello-world`.
 
+### Post Subfolders
+
+Posts can be put in subfolders of `content/posts/`, for example `content/posts/2024/2024-01-15-hello-world.md`. The subfolder does not change the URL, which stays `/posts/hello-world/`. Two posts with the same slug are an error.
+
 ### Nested Pages
 
 Pages can be organized in subdirectories. Use `_index.md` for directory index pages:

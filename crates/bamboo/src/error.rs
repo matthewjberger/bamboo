@@ -155,7 +155,7 @@ pub enum BambooError {
     },
 
     /// Two content files resolved to the same output URL.
-    #[error("Duplicate page slug '{slug}' in {path} conflicts with {existing_path}")]
+    #[error("Duplicate slug '{slug}' in {path} conflicts with {existing_path}")]
     DuplicatePage {
         /// The conflicting slug.
         slug: String,

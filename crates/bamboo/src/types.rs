@@ -64,7 +64,7 @@ pub struct Site {
     pub home: Option<Page>,
     /// All non-home pages, including nested pages under subdirectories.
     pub pages: Vec<Page>,
-    /// All blog posts (`content/posts/*.md`), sorted newest-first.
+    /// All blog posts (`content/posts/**/*.md`), sorted newest-first.
     pub posts: Vec<Post>,
     /// User-defined collections keyed by name (directory containing
     /// `_collection.toml` → the [`Collection`] it produced).
@@ -178,7 +178,8 @@ pub struct Content {
     pub html: String,
     /// Parsed frontmatter, preserving every field for template access.
     pub frontmatter: Frontmatter,
-    /// Absolute path of the source file on disk.
+    /// Output file path, relative to the output directory (e.g.
+    /// `posts/hello/index.html`).
     pub path: PathBuf,
     /// Explicit `template = "..."` frontmatter override, if set.
     #[serde(default)]
@@ -221,7 +222,8 @@ pub struct Page {
     pub redirect_from: Vec<String>,
 }
 
-/// A dated blog post, loaded from `content/posts/*.md`.
+/// A dated blog post, loaded from `content/posts/` or any of its
+/// subdirectories. The URL is `/posts/<slug>/` whatever the subdirectory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Post {
     /// Shared content fields.
