@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::images::ImageConfig;
@@ -30,8 +30,8 @@ pub struct TaxonomyDefinition {
 
 /// Default taxonomies (`tags` and `categories`) applied when none are
 /// declared in `bamboo.toml`.
-pub(crate) fn default_taxonomies() -> HashMap<String, TaxonomyDefinition> {
-    let mut taxonomies = HashMap::new();
+pub(crate) fn default_taxonomies() -> BTreeMap<String, TaxonomyDefinition> {
+    let mut taxonomies = BTreeMap::new();
     taxonomies.insert(
         "tags".to_string(),
         TaxonomyDefinition {
@@ -68,10 +68,10 @@ pub struct Site {
     pub posts: Vec<Post>,
     /// User-defined collections keyed by name (directory containing
     /// `_collection.toml` → the [`Collection`] it produced).
-    pub collections: HashMap<String, Collection>,
+    pub collections: BTreeMap<String, Collection>,
     /// Data from `data/*.{toml,yaml,json}`, keyed by file stem (or nested
     /// path for files in subdirectories).
-    pub data: HashMap<String, Value>,
+    pub data: BTreeMap<String, Value>,
     /// Static assets (from `static/`) that will be copied to the output dir.
     pub assets: Vec<Asset>,
 }
@@ -118,7 +118,7 @@ pub struct SiteConfig {
     /// Taxonomy definitions. Defaults to `tags` + `categories`; override
     /// under `[taxonomies.<name>]` to add custom ones.
     #[serde(default = "default_taxonomies")]
-    pub taxonomies: HashMap<String, TaxonomyDefinition>,
+    pub taxonomies: BTreeMap<String, TaxonomyDefinition>,
     /// Enable LaTeX math rendering (KaTeX) site-wide.
     #[serde(default)]
     pub math: bool,
@@ -137,7 +137,7 @@ pub struct SiteConfig {
     /// Arbitrary user fields from `[extra]`, accessible in templates as
     /// `site.config.extra.<name>`.
     #[serde(default)]
-    pub extra: HashMap<String, Value>,
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// Default value for [`SiteConfig::posts_per_page`] (10).
@@ -248,7 +248,7 @@ pub struct Post {
     /// Values for any custom taxonomies configured under `[taxonomies.*]`,
     /// keyed by taxonomy name.
     #[serde(default)]
-    pub taxonomies_map: HashMap<String, Vec<String>>,
+    pub taxonomies_map: BTreeMap<String, Vec<String>>,
     /// Old URLs that should redirect to this post (from `redirect_from`
     /// frontmatter).
     #[serde(default)]
@@ -292,7 +292,7 @@ pub struct Frontmatter {
     /// serialization so template authors don't need to reach through
     /// `frontmatter.*`.
     #[serde(flatten)]
-    pub raw: HashMap<String, Value>,
+    pub raw: BTreeMap<String, Value>,
 }
 
 impl Frontmatter {
@@ -323,7 +323,7 @@ mod tests {
     use super::*;
 
     fn frontmatter_with(key: &str, value: Value) -> Frontmatter {
-        let mut raw = HashMap::new();
+        let mut raw = BTreeMap::new();
         raw.insert(key.to_string(), value);
         Frontmatter { raw }
     }

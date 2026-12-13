@@ -1,7 +1,7 @@
 use crate::error::{BambooError, Result};
 use crate::types::Frontmatter;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -49,7 +49,7 @@ pub(crate) struct KnownFields {
     pub(crate) excerpt: Option<String>,
     pub(crate) redirect_from: Vec<String>,
     pub(crate) math: bool,
-    pub(crate) taxonomies: HashMap<String, Vec<String>>,
+    pub(crate) taxonomies: BTreeMap<String, Vec<String>>,
 }
 
 impl KnownFields {
@@ -61,7 +61,7 @@ impl KnownFields {
         let reader = FieldReader { frontmatter, path };
         let taxonomy_names: Vec<&String> = taxonomy_names.into_iter().collect();
 
-        let mut taxonomies = HashMap::new();
+        let mut taxonomies = BTreeMap::new();
         for name in &taxonomy_names {
             if let Some(terms) = reader.string_list(name)? {
                 taxonomies.insert((*name).clone(), terms);

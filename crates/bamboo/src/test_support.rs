@@ -3,7 +3,7 @@ use crate::types::{
     default_taxonomies,
 };
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(crate) fn site() -> Site {
@@ -23,13 +23,13 @@ pub(crate) fn site() -> Site {
             math: false,
             favicon: None,
             link_check_ignore: Vec::new(),
-            extra: HashMap::new(),
+            extra: BTreeMap::new(),
         },
         home: None,
         pages: Vec::new(),
         posts: Vec::new(),
-        collections: HashMap::new(),
-        data: HashMap::new(),
+        collections: BTreeMap::new(),
+        data: BTreeMap::new(),
         assets: Vec::new(),
     }
 }
@@ -66,7 +66,7 @@ pub(crate) fn post(slug: &str, tags: &[&str], categories: &[&str]) -> Post {
         .iter()
         .map(|category| category.to_string())
         .collect();
-    let mut taxonomies_map = HashMap::new();
+    let mut taxonomies_map = BTreeMap::new();
     if !tags.is_empty() {
         taxonomies_map.insert("tags".to_string(), tags.clone());
     }

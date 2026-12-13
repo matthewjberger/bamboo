@@ -21,7 +21,7 @@ use crate::types::{
 };
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,7 +57,7 @@ struct LoadedContent {
     home: Option<Page>,
     pages: Vec<Page>,
     posts: Vec<Post>,
-    collections: HashMap<String, Collection>,
+    collections: BTreeMap<String, Collection>,
 }
 
 /// Builder for loading a bamboo site from disk. Reads `bamboo.toml`, walks

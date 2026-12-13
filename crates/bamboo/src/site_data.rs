@@ -4,16 +4,16 @@
 use crate::error::{BambooError, IoContext, Result};
 use crate::parsing::{normalize_toml_datetimes, parse_yaml};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 const MAX_DATA_DEPTH: usize = 10;
 
-pub(crate) fn load_data(input_dir: &Path) -> Result<HashMap<String, Value>> {
+pub(crate) fn load_data(input_dir: &Path) -> Result<BTreeMap<String, Value>> {
     let data_dir = input_dir.join("data");
-    let mut data = HashMap::new();
+    let mut data = BTreeMap::new();
 
     if !data_dir.exists() {
         return Ok(data);
@@ -134,7 +134,7 @@ trait NestedInsert {
     fn entry_or_insert(&mut self, key: String) -> &mut Value;
 }
 
-impl NestedInsert for HashMap<String, Value> {
+impl NestedInsert for BTreeMap<String, Value> {
     fn get_value(&self, key: &str) -> Option<&Value> {
         self.get(key)
     }

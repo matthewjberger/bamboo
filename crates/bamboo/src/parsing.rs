@@ -9,7 +9,7 @@ use crate::types::{Frontmatter, TocEntry};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use syntect::easy::HighlightLines;
@@ -750,7 +750,7 @@ fn parse_toml_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, St
         })?;
 
     let frontmatter_str = &rest[..end_index];
-    let mut raw: HashMap<String, Value> =
+    let mut raw: BTreeMap<String, Value> =
         toml::from_str(frontmatter_str).map_err(|error| BambooError::TomlParse {
             path: path.to_path_buf(),
             message: error.to_string(),
@@ -811,7 +811,7 @@ fn parse_yaml_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, St
     let frontmatter_str = &rest[..end_index];
     let body = &rest[end_index + 3..];
 
-    let raw: HashMap<String, Value> = parse_yaml(frontmatter_str, path)?;
+    let raw: BTreeMap<String, Value> = parse_yaml(frontmatter_str, path)?;
 
     Ok((Frontmatter { raw }, body.trim().to_string()))
 }

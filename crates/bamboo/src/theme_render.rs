@@ -11,7 +11,7 @@ use crate::types::{Collection, CollectionItem, Page, Post, Site, SiteConfig};
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use tera::{Context, Tera};
 
 pub(crate) const INDEX_TEMPLATE: &str = "index.html";
@@ -32,8 +32,8 @@ struct SiteMetadata<'a> {
     config: &'a SiteConfig,
     pages: &'a [Page],
     posts: &'a [Post],
-    data: &'a HashMap<String, Value>,
-    collections: &'a HashMap<String, Collection>,
+    data: &'a BTreeMap<String, Value>,
+    collections: &'a BTreeMap<String, Collection>,
 }
 
 pub(crate) fn base_context(site: &Site) -> Context {
