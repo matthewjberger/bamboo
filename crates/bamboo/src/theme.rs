@@ -3,6 +3,7 @@
 //! `include_str!`) or a user-supplied theme directory.
 
 use crate::assets::AssetConfig;
+use crate::builtin_theme;
 use crate::error::Result;
 use crate::feeds;
 use crate::images;
@@ -20,64 +21,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tera::Tera;
 use walkdir::WalkDir;
-
-const DEFAULT_BASE_TEMPLATE: &str = include_str!("../themes/default/templates/base.html");
-const DEFAULT_INDEX_TEMPLATE: &str = include_str!("../themes/default/templates/index.html");
-const DEFAULT_PAGE_TEMPLATE: &str = include_str!("../themes/default/templates/page.html");
-const DEFAULT_POST_TEMPLATE: &str = include_str!("../themes/default/templates/post.html");
-const DEFAULT_COLLECTION_TEMPLATE: &str =
-    include_str!("../themes/default/templates/collection.html");
-const DEFAULT_COLLECTION_ITEM_TEMPLATE: &str =
-    include_str!("../themes/default/templates/collection_item.html");
-const DEFAULT_SLIDESHOW_TEMPLATE: &str = include_str!("../themes/default/templates/slideshow.html");
-const DEFAULT_DOCS_TEMPLATE: &str = include_str!("../themes/default/templates/docs.html");
-const DEFAULT_PORTFOLIO_TEMPLATE: &str = include_str!("../themes/default/templates/portfolio.html");
-const DEFAULT_LANDING_TEMPLATE: &str = include_str!("../themes/default/templates/landing.html");
-const DEFAULT_CHANGELOG_TEMPLATE: &str = include_str!("../themes/default/templates/changelog.html");
-const DEFAULT_BOOK_TEMPLATE: &str = include_str!("../themes/default/templates/book.html");
-const DEFAULT_ARCHIVE_TEMPLATE: &str = include_str!("../themes/default/templates/archive.html");
-const DEFAULT_CATEGORIES_GROUPED_TEMPLATE: &str =
-    include_str!("../themes/default/templates/categories_grouped.html");
-const DEFAULT_TAGS_GROUPED_TEMPLATE: &str =
-    include_str!("../themes/default/templates/tags_grouped.html");
-const DEFAULT_TAGS_TEMPLATE: &str = include_str!("../themes/default/templates/tags.html");
-const DEFAULT_TAG_TEMPLATE: &str = include_str!("../themes/default/templates/tag.html");
-const DEFAULT_CATEGORIES_TEMPLATE: &str =
-    include_str!("../themes/default/templates/categories.html");
-const DEFAULT_CATEGORY_TEMPLATE: &str = include_str!("../themes/default/templates/category.html");
-const DEFAULT_TAXONOMY_TEMPLATE: &str = include_str!("../themes/default/templates/taxonomy.html");
-const DEFAULT_TAXONOMY_TERM_TEMPLATE: &str =
-    include_str!("../themes/default/templates/taxonomy_term.html");
-const DEFAULT_PAGINATION_TEMPLATE: &str =
-    include_str!("../themes/default/templates/pagination.html");
-const DEFAULT_404_TEMPLATE: &str = include_str!("../themes/default/templates/404.html");
-const DEFAULT_HEADER_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/header.html");
-const DEFAULT_FOOTER_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/footer.html");
-const DEFAULT_NAV_PARTIAL: &str = include_str!("../themes/default/templates/partials/nav.html");
-const DEFAULT_AUTHOR_PROFILE_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/author_profile.html");
-const DEFAULT_POST_BREADCRUMBS_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_breadcrumbs.html");
-const DEFAULT_POST_HEADER_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_header.html");
-const DEFAULT_POST_HERO_IMAGE_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_hero_image.html");
-const DEFAULT_POST_TOC_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_toc.html");
-const DEFAULT_POST_SHARE_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_share.html");
-const DEFAULT_POST_RELATED_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_related.html");
-const DEFAULT_POST_PREV_NEXT_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_prev_next.html");
-const DEFAULT_POST_EDIT_LINK_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/post_edit_link.html");
-const DEFAULT_PAGE_EDIT_LINK_PARTIAL: &str =
-    include_str!("../themes/default/templates/partials/page_edit_link.html");
-const DEFAULT_SEARCH_TEMPLATE: &str = include_str!("../themes/default/templates/search.html");
-const DEFAULT_STYLESHEET: &str = include_str!("../themes/default/static/style.css");
 
 /// Renders a loaded [`Site`] to disk using Tera templates from a theme.
 ///
@@ -166,65 +109,7 @@ impl ThemeEngine {
 
     fn builtin_default() -> Result<Self> {
         let mut tera = Tera::default();
-
-        tera.add_raw_template("base.html", DEFAULT_BASE_TEMPLATE)?;
-        tera.add_raw_template("index.html", DEFAULT_INDEX_TEMPLATE)?;
-        tera.add_raw_template("page.html", DEFAULT_PAGE_TEMPLATE)?;
-        tera.add_raw_template("post.html", DEFAULT_POST_TEMPLATE)?;
-        tera.add_raw_template("collection.html", DEFAULT_COLLECTION_TEMPLATE)?;
-        tera.add_raw_template("collection_item.html", DEFAULT_COLLECTION_ITEM_TEMPLATE)?;
-        tera.add_raw_template("slideshow.html", DEFAULT_SLIDESHOW_TEMPLATE)?;
-        tera.add_raw_template("docs.html", DEFAULT_DOCS_TEMPLATE)?;
-        tera.add_raw_template("portfolio.html", DEFAULT_PORTFOLIO_TEMPLATE)?;
-        tera.add_raw_template("landing.html", DEFAULT_LANDING_TEMPLATE)?;
-        tera.add_raw_template("changelog.html", DEFAULT_CHANGELOG_TEMPLATE)?;
-        tera.add_raw_template("book.html", DEFAULT_BOOK_TEMPLATE)?;
-        tera.add_raw_template("archive.html", DEFAULT_ARCHIVE_TEMPLATE)?;
-        tera.add_raw_template(
-            "categories_grouped.html",
-            DEFAULT_CATEGORIES_GROUPED_TEMPLATE,
-        )?;
-        tera.add_raw_template("tags_grouped.html", DEFAULT_TAGS_GROUPED_TEMPLATE)?;
-        tera.add_raw_template("tags.html", DEFAULT_TAGS_TEMPLATE)?;
-        tera.add_raw_template("tag.html", DEFAULT_TAG_TEMPLATE)?;
-        tera.add_raw_template("categories.html", DEFAULT_CATEGORIES_TEMPLATE)?;
-        tera.add_raw_template("category.html", DEFAULT_CATEGORY_TEMPLATE)?;
-        tera.add_raw_template("taxonomy.html", DEFAULT_TAXONOMY_TEMPLATE)?;
-        tera.add_raw_template("taxonomy_term.html", DEFAULT_TAXONOMY_TERM_TEMPLATE)?;
-        tera.add_raw_template("pagination.html", DEFAULT_PAGINATION_TEMPLATE)?;
-        tera.add_raw_template("404.html", DEFAULT_404_TEMPLATE)?;
-        tera.add_raw_template("partials/header.html", DEFAULT_HEADER_PARTIAL)?;
-        tera.add_raw_template("partials/footer.html", DEFAULT_FOOTER_PARTIAL)?;
-        tera.add_raw_template("partials/nav.html", DEFAULT_NAV_PARTIAL)?;
-        tera.add_raw_template(
-            "partials/author_profile.html",
-            DEFAULT_AUTHOR_PROFILE_PARTIAL,
-        )?;
-        tera.add_raw_template(
-            "partials/post_breadcrumbs.html",
-            DEFAULT_POST_BREADCRUMBS_PARTIAL,
-        )?;
-        tera.add_raw_template("partials/post_header.html", DEFAULT_POST_HEADER_PARTIAL)?;
-        tera.add_raw_template(
-            "partials/post_hero_image.html",
-            DEFAULT_POST_HERO_IMAGE_PARTIAL,
-        )?;
-        tera.add_raw_template("partials/post_toc.html", DEFAULT_POST_TOC_PARTIAL)?;
-        tera.add_raw_template("partials/post_share.html", DEFAULT_POST_SHARE_PARTIAL)?;
-        tera.add_raw_template("partials/post_related.html", DEFAULT_POST_RELATED_PARTIAL)?;
-        tera.add_raw_template(
-            "partials/post_prev_next.html",
-            DEFAULT_POST_PREV_NEXT_PARTIAL,
-        )?;
-        tera.add_raw_template(
-            "partials/post_edit_link.html",
-            DEFAULT_POST_EDIT_LINK_PARTIAL,
-        )?;
-        tera.add_raw_template(
-            "partials/page_edit_link.html",
-            DEFAULT_PAGE_EDIT_LINK_PARTIAL,
-        )?;
-        tera.add_raw_template("search.html", DEFAULT_SEARCH_TEMPLATE)?;
+        tera.add_raw_templates(builtin_theme::TEMPLATES.iter().copied())?;
 
         register_custom_filters(&mut tera);
 
@@ -288,7 +173,7 @@ impl ThemeEngine {
         fs::create_dir_all(output_dir)?;
 
         if render_all && self.is_builtin_default {
-            fs::write(output_dir.join("style.css"), DEFAULT_STYLESHEET)?;
+            fs::write(output_dir.join("style.css"), builtin_theme::STYLESHEET)?;
         }
 
         if render_all

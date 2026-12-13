@@ -34,6 +34,7 @@
 #![warn(missing_docs)]
 
 pub mod assets;
+pub(crate) mod builtin_theme;
 pub mod cache;
 pub mod error;
 pub mod feeds;

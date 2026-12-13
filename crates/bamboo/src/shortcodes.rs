@@ -10,15 +10,9 @@ use std::collections::HashMap;
 
 use tera::Tera;
 
-use crate::error::{BambooError, Result};
+use crate::builtin_theme;
+use crate::error::{BambooError, IoContext, Result};
 use crate::parsing::MarkdownRenderer;
-
-const BUILTIN_YOUTUBE: &str = include_str!("../themes/default/templates/shortcodes/youtube.html");
-const BUILTIN_FIGURE: &str = include_str!("../themes/default/templates/shortcodes/figure.html");
-const BUILTIN_NOTE: &str = include_str!("../themes/default/templates/shortcodes/note.html");
-const BUILTIN_DETAILS: &str = include_str!("../themes/default/templates/shortcodes/details.html");
-const BUILTIN_GIST: &str = include_str!("../themes/default/templates/shortcodes/gist.html");
-const BUILTIN_PDF: &str = include_str!("../themes/default/templates/shortcodes/pdf.html");
 
 /// Expands `{{< ... >}}` inline and `{{% ... %}}` block shortcodes found in
 /// markdown content by rendering Tera templates from either the built-in
@@ -34,34 +28,23 @@ impl ShortcodeProcessor {
     /// custom `shortcodes/` directories supplied in `shortcode_dirs`.
     pub fn new(shortcode_dirs: &[std::path::PathBuf]) -> Result<Self> {
         let mut tera = Tera::default();
-
-        tera.add_raw_template("shortcodes/youtube.html", BUILTIN_YOUTUBE)
-            .map_err(BambooError::Template)?;
-        tera.add_raw_template("shortcodes/figure.html", BUILTIN_FIGURE)
-            .map_err(BambooError::Template)?;
-        tera.add_raw_template("shortcodes/note.html", BUILTIN_NOTE)
-            .map_err(BambooError::Template)?;
-        tera.add_raw_template("shortcodes/details.html", BUILTIN_DETAILS)
-            .map_err(BambooError::Template)?;
-        tera.add_raw_template("shortcodes/gist.html", BUILTIN_GIST)
-            .map_err(BambooError::Template)?;
-        tera.add_raw_template("shortcodes/pdf.html", BUILTIN_PDF)
-            .map_err(BambooError::Template)?;
+        tera.add_raw_templates(builtin_theme::SHORTCODES.iter().copied())?;
 
         for directory in shortcode_dirs {
-            if directory.is_dir()
-                && let Ok(entries) = std::fs::read_dir(directory)
-            {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|extension| extension.to_str()) == Some("html")
-                        && let Some(file_name) = path.file_name().and_then(|name| name.to_str())
-                    {
-                        let template_name = format!("shortcodes/{}", file_name);
-                        let template_content = std::fs::read_to_string(&path)?;
-                        tera.add_raw_template(&template_name, &template_content)
-                            .map_err(BambooError::Template)?;
-                    }
+            if !directory.is_dir() {
+                continue;
+            }
+            let entries =
+                std::fs::read_dir(directory).io_context("reading directory", directory)?;
+            for entry in entries {
+                let path = entry.io_context("reading directory", directory)?.path();
+                if path.extension().and_then(|extension| extension.to_str()) == Some("html")
+                    && let Some(file_name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    let template_name = format!("shortcodes/{}", file_name);
+                    let template_content =
+                        std::fs::read_to_string(&path).io_context("reading shortcode", &path)?;
+                    tera.add_raw_template(&template_name, &template_content)?;
                 }
             }
         }
@@ -86,34 +69,19 @@ impl ShortcodeProcessor {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
     }
 
-    /// Registers the default theme's `partials/header.html`,
-    /// `partials/footer.html`, and `partials/nav.html` so shortcodes can
-    /// `{% include %}` them.
+    /// Registers every partial of the default theme (`partials/*.html`) so
+    /// shortcodes can `{% include %}` them. Partials registered earlier are
+    /// kept.
     pub fn register_builtin_default_partials(&mut self) -> Result<()> {
-        const BUILTIN_HEADER: &str =
-            include_str!("../themes/default/templates/partials/header.html");
-        const BUILTIN_FOOTER: &str =
-            include_str!("../themes/default/templates/partials/footer.html");
-        const BUILTIN_NAV: &str = include_str!("../themes/default/templates/partials/nav.html");
-
-        let builtins = [
-            ("partials/header.html", BUILTIN_HEADER),
-            ("partials/footer.html", BUILTIN_FOOTER),
-            ("partials/nav.html", BUILTIN_NAV),
-        ];
-
-        for (name, content) in &builtins {
+        for (name, content) in builtin_theme::partials() {
             if !self
                 .tera
                 .get_template_names()
-                .any(|existing| existing == *name)
+                .any(|existing| existing == name)
             {
-                self.tera
-                    .add_raw_template(name, content)
-                    .map_err(BambooError::Template)?;
+                self.tera.add_raw_template(name, content)?;
             }
         }
-
         Ok(())
     }
 
