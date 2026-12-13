@@ -3,7 +3,7 @@
 
 /// Escapes the five XML special characters (`&`, `<`, `>`, `"`, `'`) so the
 /// result is safe to embed as XML character data or inside an attribute.
-pub fn escape(input: &str) -> String {
+pub(crate) fn escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -14,7 +14,7 @@ pub fn escape(input: &str) -> String {
 
 /// Inverse of [`escape`]: decodes the five named XML entities plus numeric
 /// (`&#123;`) and hexadecimal (`&#x7B;`) character references.
-pub fn unescape(input: &str) -> String {
+pub(crate) fn unescape(input: &str) -> String {
     let partial = input
         .replace("&lt;", "<")
         .replace("&gt;", ">")

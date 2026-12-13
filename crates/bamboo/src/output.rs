@@ -31,29 +31,26 @@ pub struct SiteOutput {
 
 impl SiteOutput {
     /// Number of files.
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.files.len()
     }
 
-    /// `true` when the output has no files.
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
     /// `true` when the output has a file at `path`.
-    pub fn contains(&self, path: &str) -> bool {
+    pub(crate) fn contains(&self, path: &str) -> bool {
         self.files.contains_key(path)
     }
 
     /// The paths of all files, sorted.
-    pub fn paths(&self) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }
 
     /// The content of a file that the build generated or changed, as text.
     /// Returns `None` for a missing file, a file copied without change from
     /// a static directory, an image variant, or bytes that are not UTF-8.
-    pub fn text(&self, path: &str) -> Option<&str> {
+    #[cfg(test)]
+    pub(crate) fn text(&self, path: &str) -> Option<&str> {
         match self.files.get(path)? {
             OutputFile::Bytes(bytes) => std::str::from_utf8(bytes).ok(),
             OutputFile::Copy(_) | OutputFile::Image(_) => None,

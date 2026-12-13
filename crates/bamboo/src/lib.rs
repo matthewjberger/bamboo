@@ -29,7 +29,7 @@
 //!     .include_drafts(false)
 //!     .build()?;
 //!
-//! let theme = ThemeEngine::new("default")?;
+//! let theme = ThemeEngine::new_with_overrides("default", std::path::Path::new("./my-site"))?;
 //! let output = theme.render_site(&site)?;
 //! OutputWriter::new().write(&output, std::path::Path::new("./dist"))?;
 //! # Ok::<_, bamboo_ssg::BambooError>(())
@@ -37,37 +37,34 @@
 
 #![warn(missing_docs)]
 
-pub mod assets;
-pub(crate) mod builtin_theme;
-pub mod error;
-pub mod feeds;
-pub(crate) mod fields;
-pub mod images;
-pub mod links;
-pub mod output;
-pub mod parsing;
-pub mod redirects;
-pub(crate) mod routes;
-pub mod search;
-pub mod shortcodes;
-pub mod site;
-pub(crate) mod site_data;
-pub mod sitemap;
-pub(crate) mod taxonomy;
-pub mod theme;
-pub(crate) mod theme_filters;
-pub(crate) mod theme_render;
-pub mod types;
-pub mod xml;
+mod assets;
+mod builtin_theme;
+mod error;
+mod feeds;
+mod fields;
+mod images;
+mod links;
+mod output;
+mod parsing;
+mod redirects;
+mod routes;
+mod search;
+mod shortcodes;
+mod site;
+mod site_data;
+mod sitemap;
+mod taxonomy;
+mod theme;
+mod theme_filters;
+mod theme_render;
+mod types;
+mod xml;
 
-pub use error::{BambooError, IoContext, Result};
+pub use error::{BambooError, Result};
 pub use fields::ContentWarning;
+pub use images::ImageConfig;
 pub use links::{LinkWarning, validate_internal_links};
 pub use output::{OutputWriter, SiteOutput, WriteSummary};
-pub use parsing::{
-    MarkdownRenderer, RenderedMarkdown, extract_excerpt, extract_frontmatter,
-    parse_date_from_filename, reading_time, slugify, word_count,
-};
 pub use site::SiteBuilder;
 pub use theme::{ThemeEngine, clean_output_dir};
 pub use types::{

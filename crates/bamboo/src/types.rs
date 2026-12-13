@@ -30,7 +30,7 @@ pub struct TaxonomyDefinition {
 
 /// Default taxonomies (`tags` and `categories`) applied when none are
 /// declared in `bamboo.toml`.
-pub fn default_taxonomies() -> HashMap<String, TaxonomyDefinition> {
+pub(crate) fn default_taxonomies() -> HashMap<String, TaxonomyDefinition> {
     let mut taxonomies = HashMap::new();
     taxonomies.insert(
         "tags".to_string(),
@@ -141,12 +141,12 @@ pub struct SiteConfig {
 }
 
 /// Default value for [`SiteConfig::posts_per_page`] (10).
-pub fn default_posts_per_page() -> usize {
+pub(crate) fn default_posts_per_page() -> usize {
     10
 }
 
 /// Default value for [`SiteConfig::syntax_theme`] (`base16-ocean.dark`).
-pub fn default_syntax_theme() -> String {
+pub(crate) fn default_syntax_theme() -> String {
     "base16-ocean.dark".to_string()
 }
 
@@ -296,17 +296,9 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
-    /// Fetches a frontmatter field and deserializes it into `T`. Returns
-    /// `None` if the key is missing or the value cannot be decoded.
-    pub fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.raw
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-    }
-
     /// Fetches a string frontmatter field, returning `None` for missing keys
     /// or non-string values.
-    pub fn get_string(&self, key: &str) -> Option<String> {
+    pub(crate) fn get_string(&self, key: &str) -> Option<String> {
         self.raw
             .get(key)
             .and_then(|value| value.as_str().map(String::from))
@@ -321,26 +313,8 @@ impl Frontmatter {
     }
 
     /// Fetches a boolean frontmatter field.
-    pub fn get_bool(&self, key: &str) -> Option<bool> {
+    pub(crate) fn get_bool(&self, key: &str) -> Option<bool> {
         self.raw.get(key).and_then(|value| value.as_bool())
-    }
-
-    /// Fetches a signed-integer frontmatter field.
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.raw.get(key).and_then(|value| value.as_i64())
-    }
-
-    /// Fetches a frontmatter field as a `Vec<String>`, keeping only entries
-    /// that deserialize as strings.
-    pub fn get_array(&self, key: &str) -> Option<Vec<String>> {
-        self.raw.get(key).and_then(|value| {
-            value.as_array().map(|array| {
-                array
-                    .iter()
-                    .filter_map(|item| item.as_str().map(String::from))
-                    .collect()
-            })
-        })
     }
 }
 
@@ -388,39 +362,6 @@ mod tests {
     fn test_get_bool_wrong_type() {
         let frontmatter = frontmatter_with("draft", Value::String("true".to_string()));
         assert_eq!(frontmatter.get_bool("draft"), None);
-    }
-
-    #[test]
-    fn test_get_i64_valid() {
-        let frontmatter = frontmatter_with("weight", serde_json::json!(42));
-        assert_eq!(frontmatter.get_i64("weight"), Some(42));
-    }
-
-    #[test]
-    fn test_get_i64_wrong_type() {
-        let frontmatter = frontmatter_with("weight", Value::String("42".to_string()));
-        assert_eq!(frontmatter.get_i64("weight"), None);
-    }
-
-    #[test]
-    fn test_get_array_valid() {
-        let frontmatter = frontmatter_with("tags", serde_json::json!(["rust", "web"]));
-        assert_eq!(
-            frontmatter.get_array("tags"),
-            Some(vec!["rust".to_string(), "web".to_string()])
-        );
-    }
-
-    #[test]
-    fn test_get_array_wrong_type() {
-        let frontmatter = frontmatter_with("tags", Value::String("rust".to_string()));
-        assert_eq!(frontmatter.get_array("tags"), None);
-    }
-
-    #[test]
-    fn test_get_generic() {
-        let frontmatter = frontmatter_with("count", serde_json::json!(5));
-        assert_eq!(frontmatter.get::<i64>("count"), Some(5));
     }
 
     #[test]

@@ -662,7 +662,7 @@ for warning in builder.warnings() {
     eprintln!("warning: {warning}");
 }
 
-let theme = ThemeEngine::new("default")?;
+let theme = ThemeEngine::new_with_overrides("default", std::path::Path::new("./my-site"))?;
 let output = theme.render_site(&site)?;
 let mut writer = OutputWriter::new();
 writer.write(&output, std::path::Path::new("./dist"))?;

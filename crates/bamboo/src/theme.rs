@@ -31,7 +31,7 @@ use walkdir::WalkDir;
 /// ```no_run
 /// use bamboo_ssg::{OutputWriter, SiteBuilder, ThemeEngine};
 /// let site = SiteBuilder::new("./my-site").build()?;
-/// let engine = ThemeEngine::new("default")?;
+/// let engine = ThemeEngine::new_with_overrides("default", std::path::Path::new("./my-site"))?;
 /// let output = engine.render_site(&site)?;
 /// OutputWriter::new().write(&output, std::path::Path::new("./dist"))?;
 /// # Ok::<_, bamboo_ssg::BambooError>(())
@@ -47,7 +47,7 @@ impl ThemeEngine {
     /// Loads a theme by name. If `theme` is a directory path that exists on
     /// disk, it is used directly; the literal value `"default"` loads the
     /// built-in theme that ships compiled into the crate.
-    pub fn new(theme: &str) -> Result<Self> {
+    pub(crate) fn new(theme: &str) -> Result<Self> {
         let theme_path = Path::new(theme);
 
         if theme_path.exists() && theme_path.is_dir() {
@@ -61,9 +61,11 @@ impl ThemeEngine {
         }
     }
 
-    /// Like [`ThemeEngine::new`] but also loads site-level template and
-    /// static-file overrides from `override_dir`. Templates in the override
-    /// directory shadow theme templates of the same name.
+    /// Loads a theme and the site-level template and static-file overrides
+    /// from `override_dir`, the site directory. If `theme` is a directory
+    /// that exists, it is used. The value `"default"` loads the built-in
+    /// theme. Templates in `override_dir/templates` replace theme templates
+    /// of the same name.
     pub fn new_with_overrides(theme: &str, override_dir: &Path) -> Result<Self> {
         let mut engine = Self::new(theme)?;
         engine.apply_overrides(override_dir)?;

@@ -20,7 +20,7 @@ use syntect::util::LinesWithEndings;
 
 /// Renders markdown to HTML with syntect-powered syntax highlighting for
 /// fenced code blocks.
-pub struct MarkdownRenderer {
+pub(crate) struct MarkdownRenderer {
     syntax_set: SyntaxSet,
     theme_set: ThemeSet,
     theme_name: String,
@@ -36,7 +36,7 @@ impl Default for MarkdownRenderer {
 
 /// Output of [`MarkdownRenderer::render`]: the rendered HTML plus the
 /// heading-based table of contents extracted along the way.
-pub struct RenderedMarkdown {
+pub(crate) struct RenderedMarkdown {
     /// Rendered HTML body.
     pub html: String,
     /// Headings encountered during rendering, in source order.
@@ -46,7 +46,7 @@ pub struct RenderedMarkdown {
 impl MarkdownRenderer {
     /// Creates a renderer using the default syntax theme
     /// (`base16-ocean.dark`).
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             syntax_set: SyntaxSet::load_defaults_newlines(),
             theme_set: ThemeSet::load_defaults(),
@@ -58,7 +58,7 @@ impl MarkdownRenderer {
 
     /// Creates a renderer that uses the named syntect theme. Returns
     /// [`BambooError::ThemeNotFound`] if the theme isn't registered.
-    pub fn with_theme(theme_name: &str) -> Result<Self> {
+    pub(crate) fn with_theme(theme_name: &str) -> Result<Self> {
         let theme_set = ThemeSet::load_defaults();
         if !theme_set.themes.contains_key(theme_name) {
             return Err(BambooError::ThemeNotFound {
@@ -76,7 +76,7 @@ impl MarkdownRenderer {
 
     /// Sets the site base URL that resolved `@/path/to/file.md` links are
     /// prefixed with.
-    pub fn set_base_url(&mut self, base_url: &str) {
+    pub(crate) fn set_base_url(&mut self, base_url: &str) {
         self.base_url = base_url.trim_end_matches('/').to_string();
     }
 
@@ -87,7 +87,7 @@ impl MarkdownRenderer {
     /// Renders `content` as markdown and collects heading information for
     /// the table of contents. Returns [`BambooError::BrokenReference`] for an
     /// `@/path.md` link that names no content file in the build.
-    pub fn render(&self, content: &str) -> Result<RenderedMarkdown> {
+    pub(crate) fn render(&self, content: &str) -> Result<RenderedMarkdown> {
         let mut options = Options::empty();
         options.insert(Options::ENABLE_TABLES);
         options.insert(Options::ENABLE_FOOTNOTES);
@@ -397,7 +397,7 @@ fn heading_level_to_u32(level: HeadingLevel) -> u32 {
 
 /// Converts arbitrary text into a URL-safe slug: lowercased, with
 /// non-alphanumeric runs replaced by a single `-`.
-pub fn slugify(text: &str) -> String {
+pub(crate) fn slugify(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|character| {
@@ -419,13 +419,13 @@ fn escape_html(input: &str) -> String {
 }
 
 /// Counts whitespace-separated words in `text`.
-pub fn word_count(text: &str) -> usize {
+pub(crate) fn word_count(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
 /// Estimated reading time in minutes at ~200 WPM. Rounds up to 1 minute for
 /// any non-empty content so short posts don't show "0 min read".
-pub fn reading_time(word_count: usize) -> usize {
+pub(crate) fn reading_time(word_count: usize) -> usize {
     let minutes = word_count / 200;
     if minutes == 0 && word_count > 0 {
         1
@@ -437,7 +437,7 @@ pub fn reading_time(word_count: usize) -> usize {
 /// Derives a plain-text excerpt from the first paragraph of markdown
 /// `content`, truncated to at most `max_chars` characters on a word
 /// boundary. Returns `None` for empty input.
-pub fn extract_excerpt(content: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn extract_excerpt(content: &str, max_chars: usize) -> Option<String> {
     if content.trim().is_empty() {
         return None;
     }
@@ -463,7 +463,7 @@ pub fn extract_excerpt(content: &str, max_chars: usize) -> Option<String> {
 /// Protects `$...$` and `$$...$$` math blocks from the markdown parser by
 /// wrapping them in HTML placeholders that KaTeX can render client-side.
 /// Math inside fenced or inline code is left untouched.
-pub fn preprocess_math(content: &str) -> String {
+pub(crate) fn preprocess_math(content: &str) -> String {
     let mut output = String::with_capacity(content.len());
     let chars: Vec<char> = content.chars().collect();
     let length = chars.len();
@@ -728,7 +728,7 @@ fn skip_paren_link(chars: &mut std::iter::Peekable<std::str::Chars>) {
 /// Splits a content file into its TOML (`+++`) or YAML (`---`) frontmatter
 /// block and the remaining body. Returns an empty [`Frontmatter`] plus the
 /// full content if no frontmatter is present.
-pub fn extract_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, String)> {
+pub(crate) fn extract_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, String)> {
     let content = content.replace("\r\n", "\n");
     let content = content.trim_start();
 
@@ -838,7 +838,7 @@ fn find_closing_delimiter(content: &str, delimiter: &str) -> Option<usize> {
 
 /// Parses a `YYYY-MM-DD-slug` filename prefix, returning `(date, slug)`
 /// strings. Returns `None` if the filename doesn't match the pattern.
-pub fn parse_date_from_filename(filename: &str) -> Option<(String, String)> {
+pub(crate) fn parse_date_from_filename(filename: &str) -> Option<(String, String)> {
     let name = filename.strip_suffix(".md").unwrap_or(filename);
 
     let date_part = name.get(..10)?;

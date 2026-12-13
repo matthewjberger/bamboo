@@ -8,7 +8,7 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum BambooError {
     /// A raw filesystem error with no path context attached. Prefer
-    /// [`BambooError::IoPath`] via [`IoContext::io_context`] when possible.
+    /// [`BambooError::IoPath`], which names the path, when possible.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -222,7 +222,7 @@ pub type Result<T> = std::result::Result<T, BambooError>;
 
 /// Attaches filesystem-operation context to a bare `io::Result`, producing a
 /// [`BambooError::IoPath`] with the operation name and target path.
-pub trait IoContext<T> {
+pub(crate) trait IoContext<T> {
     /// Wraps an `Err(io::Error)` into [`BambooError::IoPath`]. `operation`
     /// should be a short verb describing the attempt (e.g. `"read"`).
     fn io_context(self, operation: &'static str, path: &Path) -> Result<T>;

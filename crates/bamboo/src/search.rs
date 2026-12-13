@@ -10,7 +10,7 @@ use crate::types::Site;
 /// One entry in the generated `search-index.json`. Consumed by the Fuse.js
 /// search page in the default theme.
 #[derive(Serialize)]
-pub struct SearchEntry {
+pub(crate) struct SearchEntry {
     /// Page or post title.
     pub title: String,
     /// Resolved URL (prefixed with the site base URL).
@@ -58,7 +58,7 @@ fn decode_numeric_entities(input: &str) -> String {
 
 /// Strips HTML tags from `html` and decodes numeric character references,
 /// producing the plain text used in search-index entries.
-pub fn strip_html_tags(html: &str) -> String {
+pub(crate) fn strip_html_tags(html: &str) -> String {
     let mut output = String::with_capacity(html.len());
     let mut inside_tag = false;
     let mut skip_content = false;

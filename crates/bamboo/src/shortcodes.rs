@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// Expands `{{< ... >}}` inline and `{{% ... %}}` block shortcodes found in
 /// markdown content by rendering Tera templates from either the built-in
 /// set or user-supplied directories.
-pub struct ShortcodeProcessor {
+pub(crate) struct ShortcodeProcessor {
     tera: Tera,
     links: Arc<ContentLinks>,
     base_url: String,
@@ -28,7 +28,7 @@ pub struct ShortcodeProcessor {
 impl ShortcodeProcessor {
     /// Creates a processor preloaded with the built-in shortcodes and any
     /// custom `shortcodes/` directories supplied in `shortcode_dirs`.
-    pub fn new(shortcode_dirs: &[std::path::PathBuf]) -> Result<Self> {
+    pub(crate) fn new(shortcode_dirs: &[std::path::PathBuf]) -> Result<Self> {
         let mut tera = Tera::default();
         tera.add_raw_templates(builtin_theme::SHORTCODES.iter().copied())?;
 
@@ -65,14 +65,14 @@ impl ShortcodeProcessor {
     /// Sets the site base URL that shortcode templates can read from their
     /// Tera context as `{{ base_url }}`. Stored with any trailing `/`
     /// removed.
-    pub fn set_base_url(&mut self, base_url: impl Into<String>) {
+    pub(crate) fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
     }
 
     /// Registers every partial of the default theme (`partials/*.html`) so
     /// shortcodes can `{% include %}` them. Partials registered earlier are
     /// kept.
-    pub fn register_builtin_default_partials(&mut self) -> Result<()> {
+    pub(crate) fn register_builtin_default_partials(&mut self) -> Result<()> {
         for (name, content) in builtin_theme::partials() {
             if !self
                 .tera
@@ -89,7 +89,7 @@ impl ShortcodeProcessor {
     /// `templates_dir/partials/`, preserving the relative path as the Tera
     /// template name. Site-level partials registered after theme partials
     /// shadow them.
-    pub fn register_partials_from_directory(
+    pub(crate) fn register_partials_from_directory(
         &mut self,
         templates_dir: &std::path::Path,
     ) -> Result<()> {
@@ -129,7 +129,7 @@ impl ShortcodeProcessor {
     /// Expands every shortcode in `content` and returns the result.
     /// Block-shortcode bodies are rendered as markdown via `renderer`
     /// before substitution.
-    pub fn process(&self, content: &str, renderer: &MarkdownRenderer) -> Result<String> {
+    pub(crate) fn process(&self, content: &str, renderer: &MarkdownRenderer) -> Result<String> {
         let mut output = String::with_capacity(content.len());
         let mut remaining = content;
 
