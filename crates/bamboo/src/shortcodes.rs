@@ -6,14 +6,17 @@
 //! are compiled into the binary; user-provided templates in the site or theme
 //! take priority.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use tera::Tera;
 
 use crate::builtin_theme;
 use crate::error::{BambooError, IoContext, Result};
+use crate::output::path_key;
 use crate::parsing::MarkdownRenderer;
 use crate::routes::ContentLinks;
+use crate::theme_filters::register_filters;
 use std::sync::Arc;
 
 /// Expands `{{< ... >}}` inline and `{{% ... %}}` block shortcodes found in
@@ -26,30 +29,36 @@ pub(crate) struct ShortcodeProcessor {
 }
 
 impl ShortcodeProcessor {
-    /// Creates a processor preloaded with the built-in shortcodes and any
-    /// custom `shortcodes/` directories supplied in `shortcode_dirs`.
-    pub(crate) fn new(shortcode_dirs: &[std::path::PathBuf]) -> Result<Self> {
-        let mut tera = Tera::default();
-        tera.add_raw_templates(builtin_theme::SHORTCODES.iter().copied())?;
-
-        for directory in shortcode_dirs {
-            if !directory.is_dir() {
-                continue;
-            }
-            let entries =
-                std::fs::read_dir(directory).io_context("reading directory", directory)?;
-            for entry in entries {
-                let path = entry.io_context("reading directory", directory)?.path();
-                if path.extension().and_then(|extension| extension.to_str()) == Some("html")
-                    && let Some(file_name) = path.file_name().and_then(|name| name.to_str())
-                {
-                    let template_name = format!("shortcodes/{}", file_name);
-                    let template_content =
-                        std::fs::read_to_string(&path).io_context("reading shortcode", &path)?;
-                    tera.add_raw_template(&template_name, &template_content)?;
-                }
-            }
+    /// Creates a processor with the built-in shortcodes and partials, the
+    /// `partials/` of each directory in `partial_template_dirs`, and the
+    /// templates in each directory of `shortcode_dirs`. A later directory
+    /// replaces a template with the same name from an earlier one. Every
+    /// template is added in one batch, so a shortcode can include any
+    /// partial.
+    pub(crate) fn new(
+        shortcode_dirs: &[std::path::PathBuf],
+        partial_template_dirs: &[std::path::PathBuf],
+    ) -> Result<Self> {
+        let mut templates: BTreeMap<String, String> = builtin_theme::partials()
+            .map(|(name, content)| (name.to_string(), content.to_string()))
+            .collect();
+        for templates_dir in partial_template_dirs {
+            read_partials(templates_dir, &mut templates)?;
         }
+        for (name, content) in builtin_theme::SHORTCODES {
+            templates.insert(name.to_string(), content.to_string());
+        }
+        for directory in shortcode_dirs {
+            read_shortcodes(directory, &mut templates)?;
+        }
+
+        let mut tera = Tera::default();
+        register_filters(&mut tera);
+        tera.add_raw_templates(
+            templates
+                .iter()
+                .map(|(name, content)| (name.as_str(), content.as_str())),
+        )?;
 
         Ok(Self {
             tera,
@@ -68,64 +77,6 @@ impl ShortcodeProcessor {
     pub(crate) fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
     }
-
-    /// Registers every partial of the default theme (`partials/*.html`) so
-    /// shortcodes can `{% include %}` them. Partials registered earlier are
-    /// kept.
-    pub(crate) fn register_builtin_default_partials(&mut self) -> Result<()> {
-        for (name, content) in builtin_theme::partials() {
-            if !self
-                .tera
-                .get_template_names()
-                .any(|existing| existing == name)
-            {
-                self.tera.add_raw_template(name, content)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Registers every `*.html` file found recursively under
-    /// `templates_dir/partials/`, preserving the relative path as the Tera
-    /// template name. Site-level partials registered after theme partials
-    /// shadow them.
-    pub(crate) fn register_partials_from_directory(
-        &mut self,
-        templates_dir: &std::path::Path,
-    ) -> Result<()> {
-        let partials_dir = templates_dir.join("partials");
-        if !partials_dir.is_dir() {
-            return Ok(());
-        }
-        let mut partials = Vec::new();
-        for entry in walkdir::WalkDir::new(&partials_dir).min_depth(1) {
-            let entry = entry.map_err(|error| BambooError::WalkDir {
-                path: partials_dir.clone(),
-                message: error.to_string(),
-            })?;
-            let path = entry.path();
-            if !entry.file_type().is_file()
-                || path.extension().and_then(|extension| extension.to_str()) != Some("html")
-            {
-                continue;
-            }
-            let relative =
-                path.strip_prefix(templates_dir)
-                    .map_err(|_| BambooError::InvalidPath {
-                        path: path.to_path_buf(),
-                    })?;
-            let template_name = relative.to_string_lossy().replace('\\', "/");
-            let content = std::fs::read_to_string(path).io_context("reading partial", path)?;
-            partials.push((template_name, content));
-        }
-        self.tera.add_raw_templates(
-            partials
-                .iter()
-                .map(|(name, content)| (name.as_str(), content.as_str())),
-        )?;
-        Ok(())
-    }
-
     /// Expands every shortcode in `content` and returns the result.
     /// Block-shortcode bodies are rendered as markdown via `renderer`
     /// before substitution.
@@ -238,7 +189,7 @@ impl ShortcodeProcessor {
         let template_name = format!("shortcodes/{}.html", name);
         let mut context = tera::Context::new();
         for (key, value) in &arguments {
-            context.insert(key.as_str(), value);
+            context.insert(key.clone(), value);
         }
         context.insert("base_url", &self.base_url);
 
@@ -294,7 +245,7 @@ impl ShortcodeProcessor {
         let template_name = format!("shortcodes/{}.html", name);
         let mut context = tera::Context::new();
         for (key, value) in &arguments {
-            context.insert(key.as_str(), value);
+            context.insert(key.clone(), value);
         }
         context.insert("body", &body_rendered.html);
         context.insert("base_url", &self.base_url);
@@ -311,6 +262,50 @@ impl ShortcodeProcessor {
 
         Ok(&after_opening_tag[closing_position + closing_tag.len()..])
     }
+}
+
+fn read_shortcodes(directory: &Path, templates: &mut BTreeMap<String, String>) -> Result<()> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(directory).io_context("reading directory", directory)?;
+    for entry in entries {
+        let path = entry.io_context("reading directory", directory)?.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("html")
+            && let Some(file_name) = path.file_name().and_then(|name| name.to_str())
+        {
+            let content = std::fs::read_to_string(&path).io_context("reading shortcode", &path)?;
+            templates.insert(format!("shortcodes/{file_name}"), content);
+        }
+    }
+    Ok(())
+}
+
+fn read_partials(templates_dir: &Path, templates: &mut BTreeMap<String, String>) -> Result<()> {
+    let partials_dir = templates_dir.join("partials");
+    if !partials_dir.is_dir() {
+        return Ok(());
+    }
+    for entry in walkdir::WalkDir::new(&partials_dir).min_depth(1) {
+        let entry = entry.map_err(|error| BambooError::WalkDir {
+            path: partials_dir.clone(),
+            message: error.to_string(),
+        })?;
+        let path = entry.path();
+        if !entry.file_type().is_file()
+            || path.extension().and_then(|extension| extension.to_str()) != Some("html")
+        {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(templates_dir)
+            .map_err(|_| BambooError::InvalidPath {
+                path: path.to_path_buf(),
+            })?;
+        let content = std::fs::read_to_string(path).io_context("reading partial", path)?;
+        templates.insert(path_key(relative), content);
+    }
+    Ok(())
 }
 
 fn parse_shortcode_args(input: &str) -> Result<(String, HashMap<String, String>)> {
@@ -552,7 +547,7 @@ mod tests {
     use super::*;
 
     fn processor() -> ShortcodeProcessor {
-        ShortcodeProcessor::new(&[]).unwrap()
+        ShortcodeProcessor::new(&[], &[]).unwrap()
     }
 
     fn renderer() -> MarkdownRenderer {
@@ -792,44 +787,39 @@ mod tests {
 
     #[test]
     fn test_builtin_default_partials_registered() {
-        let mut processor = processor();
-        processor.register_builtin_default_partials().unwrap();
-        assert!(
-            processor
-                .tera
-                .get_template_names()
-                .any(|name| name == "partials/header.html")
-        );
-        assert!(
-            processor
-                .tera
-                .get_template_names()
-                .any(|name| name == "partials/footer.html")
-        );
-        assert!(
-            processor
-                .tera
-                .get_template_names()
-                .any(|name| name == "partials/nav.html")
-        );
+        let processor = processor();
+        for partial in [
+            "partials/header.html",
+            "partials/footer.html",
+            "partials/nav.html",
+        ] {
+            assert!(processor.tera.contains_template(partial));
+        }
     }
 
     #[test]
-    fn test_register_partials_from_directory() {
+    fn test_shortcode_can_include_a_site_partial() {
         let dir = tempfile::TempDir::new().unwrap();
         let partials_dir = dir.path().join("partials");
+        let shortcodes_dir = dir.path().join("shortcodes");
         std::fs::create_dir_all(&partials_dir).unwrap();
-        std::fs::write(partials_dir.join("sidebar.html"), "<aside>Sidebar</aside>").unwrap();
+        std::fs::create_dir_all(&shortcodes_dir).unwrap();
+        std::fs::write(
+            partials_dir.join("sidebar.html"),
+            "<aside>{{ label }}</aside>",
+        )
+        .unwrap();
+        std::fs::write(
+            shortcodes_dir.join("aside.html"),
+            "{% include \"partials/sidebar.html\" %}",
+        )
+        .unwrap();
 
-        let mut processor = processor();
-        processor
-            .register_partials_from_directory(dir.path())
+        let processor =
+            ShortcodeProcessor::new(&[shortcodes_dir], &[dir.path().to_path_buf()]).unwrap();
+        let result = processor
+            .process("{{< aside label=\"Hi\" >}}", &renderer())
             .unwrap();
-        assert!(
-            processor
-                .tera
-                .get_template_names()
-                .any(|name| name == "partials/sidebar.html")
-        );
+        assert_eq!(result, "<aside>Hi</aside>");
     }
 }

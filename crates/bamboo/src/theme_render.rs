@@ -11,6 +11,7 @@ use crate::types::{Collection, CollectionItem, Page, Post, Site, SiteConfig};
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use tera::{Context, Tera};
 
@@ -53,7 +54,7 @@ pub(crate) fn base_context(site: &Site) -> Context {
 
 pub(crate) struct ScopedContext {
     context: Context,
-    saved: Vec<(String, Option<Value>)>,
+    saved: Vec<(Cow<'static, str>, Option<tera::Value>)>,
 }
 
 impl ScopedContext {
@@ -64,17 +65,22 @@ impl ScopedContext {
         }
     }
 
-    pub(crate) fn insert<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
-        let previous = self.context.get(key).cloned();
-        self.context.insert(key, value);
-        self.saved.push((key.to_string(), previous));
+    pub(crate) fn insert<T: Serialize + ?Sized>(
+        &mut self,
+        key: impl Into<Cow<'static, str>>,
+        value: &T,
+    ) {
+        let key = key.into();
+        let previous = self.context.get(&key).cloned();
+        self.context.insert(key.clone(), value);
+        self.saved.push((key, previous));
     }
 
     pub(crate) fn render(&mut self, tera: &Tera, template: &str) -> Result<String> {
         let result = tera.render(template, &self.context);
         while let Some((key, previous)) = self.saved.pop() {
             match previous {
-                Some(value) => self.context.insert(key, &value),
+                Some(value) => self.context.insert_value(key, value),
                 None => {
                     self.context.remove(&key);
                 }

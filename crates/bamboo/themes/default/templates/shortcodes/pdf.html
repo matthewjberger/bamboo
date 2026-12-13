@@ -1,7 +1,7 @@
 {% set is_embed = embed | default(value="false") %}
 {% set should_download = download | default(value="true") %}
 {% set prefix = base_url | default(value="") %}
-{% if src is starting_with("http") or src is starting_with("//") %}
+{% if src is starting_with(pat="http") or src is starting_with(pat="//") %}
   {% set resolved_src = src %}
 {% else %}
   {% set resolved_src = prefix ~ src %}

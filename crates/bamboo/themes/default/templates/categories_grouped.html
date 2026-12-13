@@ -20,9 +20,7 @@
 
         {% set all_categories = [] %}
         {% for post in site.posts %}
-            {% for category in post.categories %}
-                {% set_global all_categories = all_categories | concat(with=category) %}
-            {% endfor %}
+            {% set_global all_categories = [...all_categories, ...post.categories] %}
         {% endfor %}
         {% set unique_categories = all_categories | unique | sort %}
 
@@ -43,7 +41,7 @@
                 {% if category in post.categories %}
                 <li class="flex items-baseline gap-4">
                     <time class="text-sm font-mono text-gray-500 dark:text-gray-400 tabular-nums shrink-0" datetime="{{ post.date }}">{{ post.date | date(format="%b %d, %Y") }}</time>
-                    <a href="{{ site.config.base_url | safe }}/posts/{{ post.slug }}/" class="text-gray-700 dark:text-gray-200 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors">{{ post.title }}</a>
+                    <a href="{{ site.config.base_url | safe }}{{ post.url }}" class="text-gray-700 dark:text-gray-200 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors">{{ post.title }}</a>
                 </li>
                 {% endif %}
                 {% endfor %}

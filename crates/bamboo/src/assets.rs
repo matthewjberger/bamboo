@@ -85,10 +85,6 @@ fn fingerprint_assets(output: &mut SiteOutput) -> Result<HashMap<String, String>
     Ok(path_mapping)
 }
 
-fn html_escape_url(url: &str) -> String {
-    url.replace('/', "&#x2F;")
-}
-
 fn update_references(
     output: &mut SiteOutput,
     path_mapping: &HashMap<String, String>,
@@ -99,7 +95,6 @@ fn update_references(
     }
 
     let base_url = base_url.trim_end_matches('/');
-    let escaped_base_url = html_escape_url(base_url);
 
     let mut sorted_mappings: Vec<(&String, &String)> = path_mapping.iter().collect();
     sorted_mappings.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
@@ -108,12 +103,7 @@ fn update_references(
         let mut updated = content.to_string();
         for (original_path, fingerprinted_path) in &sorted_mappings {
             for delimiter in ['"', '\''] {
-                for prefix in [
-                    format!("{escaped_base_url}/"),
-                    format!("{base_url}/"),
-                    "/".to_string(),
-                    String::new(),
-                ] {
+                for prefix in [format!("{base_url}/"), "/".to_string(), String::new()] {
                     let search = format!("={delimiter}{prefix}{original_path}{delimiter}");
                     let replacement =
                         format!("={delimiter}{prefix}{fingerprinted_path}{delimiter}");

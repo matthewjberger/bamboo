@@ -29,11 +29,11 @@
 {%- set has_crates = site.data.crates -%}
 {%- set has_projects = site.data.projects -%}
 {%- set has_education = site.data.education -%}
-{%- if avatar and not (avatar is starting_with("http")) and not (avatar is starting_with("//")) -%}
+{%- if avatar and not (avatar is starting_with(pat="http")) and not (avatar is starting_with(pat="//")) -%}
   {%- set avatar = base ~ avatar -%}
 {%- endif -%}
 {%- set hero_pdf_url = hero_pdf -%}
-{%- if hero_pdf_url and not (hero_pdf_url is starting_with("http")) and not (hero_pdf_url is starting_with("//")) -%}
+{%- if hero_pdf_url and not (hero_pdf_url is starting_with(pat="http")) and not (hero_pdf_url is starting_with(pat="//")) -%}
   {%- set hero_pdf_url = base ~ hero_pdf_url -%}
 {%- endif -%}
 <div class="w-screen relative left-1/2 -ml-[50vw] -mt-[calc(var(--header-height)+3rem)] -mb-12">
@@ -206,7 +206,7 @@
       <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
         {% for item in site.data.highlights.items %}
         {%- set highlight_image = item.image | default(value="") -%}
-        {%- if highlight_image and not (highlight_image is starting_with("http")) and not (highlight_image is starting_with("//")) -%}
+        {%- if highlight_image and not (highlight_image is starting_with(pat="http")) and not (highlight_image is starting_with(pat="//")) -%}
           {%- set highlight_image = base ~ highlight_image -%}
         {%- endif -%}
         <div class="bg-white dark:bg-gray-900 rounded-lg shadow-lg overflow-hidden border border-gray-200 dark:border-gray-700 hover:shadow-xl hover:scale-105 transition-all flex flex-col">

@@ -18,7 +18,8 @@ toml = "1"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 pulldown-cmark = "0.13"
 chrono = { version = "0.4", features = ["serde"] }
-tera = "1"
+tera = { version = "2", features = ["preserve_order"] }
+tera-contrib = { version = "0.3", features = ["date", "urlencode"] }
 thiserror = "2"
 walkdir = "3"
 syntect = "5"

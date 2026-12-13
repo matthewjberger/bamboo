@@ -12,7 +12,7 @@ use crate::redirects;
 use crate::search;
 use crate::sitemap;
 use crate::taxonomy::render_all_taxonomies;
-use crate::theme_filters::register_custom_filters;
+use crate::theme_filters::register_filters;
 use crate::theme_render::{
     base_context, render_collections, render_not_found, render_pages, render_post_listing,
     render_posts, render_search,
@@ -83,26 +83,7 @@ impl ThemeEngine {
             return Ok(());
         }
 
-        let mut templates = Vec::new();
-        for entry in WalkDir::new(&templates_dir).min_depth(1) {
-            let entry = entry.map_err(|error| BambooError::WalkDir {
-                path: templates_dir.clone(),
-                message: error.to_string(),
-            })?;
-            let path = entry.path();
-            if !entry.file_type().is_file()
-                || path.extension().is_none_or(|extension| extension != "html")
-            {
-                continue;
-            }
-            let relative =
-                path.strip_prefix(&templates_dir)
-                    .map_err(|_| BambooError::InvalidPath {
-                        path: path.to_path_buf(),
-                    })?;
-            let content = fs::read_to_string(path).io_context("reading template", path)?;
-            templates.push((path_key(relative), content));
-        }
+        let templates = read_template_directory(&templates_dir)?;
         self.tera.add_raw_templates(
             templates
                 .iter()
@@ -110,12 +91,10 @@ impl ThemeEngine {
         )?;
         Ok(())
     }
-
     fn builtin_default() -> Result<Self> {
         let mut tera = Tera::default();
+        register_filters(&mut tera);
         tera.add_raw_templates(builtin_theme::TEMPLATES.iter().copied())?;
-
-        register_custom_filters(&mut tera);
 
         Ok(Self {
             tera,
@@ -129,12 +108,16 @@ impl ThemeEngine {
         let templates_dir = theme_dir.join("templates");
         let static_dir = theme_dir.join("static");
 
-        let escaped_templates =
-            escape_glob_path(&templates_dir.to_string_lossy().replace('\\', "/"));
-        let pattern_str = format!("{escaped_templates}/**/*.html");
-
-        let mut tera = Tera::new(&pattern_str)?;
-        register_custom_filters(&mut tera);
+        let mut tera = Tera::default();
+        register_filters(&mut tera);
+        if templates_dir.is_dir() {
+            let templates = read_template_directory(&templates_dir)?;
+            tera.add_raw_templates(
+                templates
+                    .iter()
+                    .map(|(name, content)| (name.as_str(), content.as_str())),
+            )?;
+        }
 
         let theme_static_dir = if static_dir.exists() {
             Some(static_dir)
@@ -268,21 +251,29 @@ fn add_static_dir(output: &mut SiteOutput, static_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn escape_glob_path(path: &str) -> String {
-    let mut escaped = String::with_capacity(path.len());
-    for character in path.chars() {
-        match character {
-            '[' | ']' | '{' | '}' | '*' | '?' => {
-                escaped.push('[');
-                escaped.push(character);
-                escaped.push(']');
-            }
-            _ => escaped.push(character),
+fn read_template_directory(templates_dir: &Path) -> Result<Vec<(String, String)>> {
+    let mut templates = Vec::new();
+    for entry in WalkDir::new(templates_dir).min_depth(1) {
+        let entry = entry.map_err(|error| BambooError::WalkDir {
+            path: templates_dir.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        let path = entry.path();
+        if !entry.file_type().is_file()
+            || path.extension().is_none_or(|extension| extension != "html")
+        {
+            continue;
         }
+        let relative = path
+            .strip_prefix(templates_dir)
+            .map_err(|_| BambooError::InvalidPath {
+                path: path.to_path_buf(),
+            })?;
+        let content = fs::read_to_string(path).io_context("reading template", path)?;
+        templates.push((path_key(relative), content));
     }
-    escaped
+    Ok(templates)
 }
-
 fn is_filesystem_root(path: &Path) -> bool {
     if path.parent().is_none() {
         return true;
@@ -373,29 +364,6 @@ fn dirs_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_escape_glob_path_no_special() {
-        assert_eq!(
-            escape_glob_path("/home/user/templates"),
-            "/home/user/templates"
-        );
-    }
-
-    #[test]
-    fn test_escape_glob_path_with_brackets() {
-        assert_eq!(escape_glob_path("path/[test]"), "path/[[]test[]]");
-    }
-
-    #[test]
-    fn test_escape_glob_path_with_braces() {
-        assert_eq!(escape_glob_path("path/{test}"), "path/[{]test[}]");
-    }
-
-    #[test]
-    fn test_escape_glob_path_with_wildcards() {
-        assert_eq!(escape_glob_path("path/*.html"), "path/[*].html");
-    }
 
     #[test]
     fn test_is_filesystem_root_unix_root() {

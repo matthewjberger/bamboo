@@ -1,58 +1,168 @@
-//! Custom Tera filters registered by [`ThemeEngine`](crate::ThemeEngine).
+//! Tera filters registered by [`ThemeEngine`](crate::ThemeEngine) and the
+//! shortcode processor. Tera 2 checks filter names when a template is added,
+//! so [`register_filters`] runs before any template is added.
 
-use crate::parsing::slugify;
-use std::collections::HashMap;
-use tera::Tera;
+use crate::parsing::{reading_time, slugify, word_count};
+use crate::search::strip_html_tags;
+use crate::types::TocEntry;
+use serde::Deserialize;
+use tera::{Kwargs, State, Tera, TeraResult, Value};
 
-pub(crate) fn register_custom_filters(tera: &mut Tera) {
-    tera.register_filter(
-        "reading_time",
-        |value: &tera::Value, _args: &HashMap<String, tera::Value>| {
-            let raw_text = value.as_str().unwrap_or("");
-            let plain_text = crate::search::strip_html_tags(raw_text);
-            let words = crate::parsing::word_count(&plain_text);
-            let result = crate::parsing::reading_time(words);
-            Ok(tera::Value::Number(serde_json::Number::from(result)))
-        },
-    );
+pub(crate) fn register_filters(tera: &mut Tera) {
+    tera.register_filter("default", default_filter);
+    tera.register_filter("reading_time", reading_time_filter);
+    tera.register_filter("word_count", word_count_filter);
+    tera.register_filter("toc", toc_filter);
+    tera.register_filter("slugify", slugify_filter);
+    tera.register_filter("striptags", striptags_filter);
+    tera.register_filter("date", tera_contrib::dates::date);
+    tera.register_filter("urlencode", tera_contrib::urlencode::urlencode);
+}
 
-    tera.register_filter(
-        "word_count",
-        |value: &tera::Value, _args: &HashMap<String, tera::Value>| {
-            let raw_text = value.as_str().unwrap_or("");
-            let plain_text = crate::search::strip_html_tags(raw_text);
-            let count = crate::parsing::word_count(&plain_text);
-            Ok(tera::Value::Number(serde_json::Number::from(count)))
-        },
-    );
+fn reading_time_filter(text: &str, _: Kwargs, _: &State) -> usize {
+    reading_time(word_count(&strip_html_tags(text)))
+}
 
-    tera.register_filter(
-        "toc",
-        |value: &tera::Value, _args: &HashMap<String, tera::Value>| {
-            let empty = Vec::new();
-            let entries = value.as_array().unwrap_or(&empty);
-            let mut html = String::from("<ul class=\"toc\">\n");
-            for entry in entries {
-                let level = entry.get("level").and_then(|v| v.as_u64()).unwrap_or(1);
-                let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                let indent = "  ".repeat(level as usize);
-                let escaped_title = crate::xml::escape(title);
-                let escaped_id = crate::xml::escape(id);
-                html.push_str(&format!(
-                    "{indent}<li class=\"toc-level-{level}\"><a href=\"#{escaped_id}\">{escaped_title}</a></li>\n"
-                ));
+fn word_count_filter(text: &str, _: Kwargs, _: &State) -> usize {
+    word_count(&strip_html_tags(text))
+}
+
+fn slugify_filter(text: &str, _: Kwargs, _: &State) -> String {
+    slugify(text)
+}
+
+fn default_filter(value: Value, kwargs: Kwargs, _: &State) -> TeraResult<Value> {
+    let fallback = kwargs.must_get::<Value>("value")?;
+    let missing = if kwargs.get::<bool>("boolean")?.unwrap_or(false) {
+        !value.is_truthy()
+    } else {
+        value.is_undefined() || value.is_none()
+    };
+    Ok(if missing { fallback } else { value })
+}
+
+fn striptags_filter(text: &str, _: Kwargs, _: &State) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        output.push_str(&rest[..start]);
+        let candidate = &rest[start..];
+        let first_line = candidate.split('\n').next().unwrap_or(candidate);
+        let comment_end = candidate
+            .starts_with("<!--")
+            .then(|| first_line[4..].find("-->").map(|end| end + 7))
+            .flatten();
+        match comment_end.or_else(|| candidate.find('>').map(|end| end + 1)) {
+            Some(end) => rest = &candidate[end..],
+            None => {
+                output.push_str(candidate);
+                return output;
             }
-            html.push_str("</ul>");
-            Ok(tera::Value::String(html))
-        },
-    );
+        }
+    }
+    output.push_str(rest);
+    output
+}
 
-    tera.register_filter(
-        "slugify",
-        |value: &tera::Value, _args: &HashMap<String, tera::Value>| {
-            let text = value.as_str().unwrap_or("");
-            Ok(tera::Value::String(slugify(text)))
-        },
-    );
+fn toc_filter(value: &Value, _: Kwargs, _: &State) -> TeraResult<String> {
+    let entries = Vec::<TocEntry>::deserialize(value).map_err(|error| {
+        tera::Error::message(format!("toc expects a list of headings: {error}"))
+    })?;
+    let mut html = String::from("<ul class=\"toc\">\n");
+    for entry in entries {
+        let indent = "  ".repeat(entry.level as usize);
+        let escaped_title = crate::xml::escape(&entry.title);
+        let escaped_id = crate::xml::escape(&entry.id);
+        let level = entry.level;
+        html.push_str(&format!(
+            "{indent}<li class=\"toc-level-{level}\"><a href=\"#{escaped_id}\">{escaped_title}</a></li>\n"
+        ));
+    }
+    html.push_str("</ul>");
+    Ok(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(template: &str, context: &tera::Context) -> String {
+        let mut tera = Tera::default();
+        register_filters(&mut tera);
+        tera.add_raw_template("test", template).unwrap();
+        tera.render("test", context).unwrap()
+    }
+
+    #[test]
+    fn test_text_filters() {
+        let mut context = tera::Context::new();
+        context.insert("html", "<p>Hello <b>big</b> world</p>");
+        context.insert("title", "Hello, World!");
+        assert_eq!(
+            render(
+                "{{ html | striptags }}|{{ html | word_count }}|{{ html | reading_time }}|{{ title | slugify }}",
+                &context
+            ),
+            "Hello big world|3|1|hello-world"
+        );
+    }
+
+    #[test]
+    fn test_default_replaces_undefined_and_null() {
+        let mut context = tera::Context::new();
+        context.insert("empty", &Option::<String>::None);
+        context.insert("blank", "");
+        context.insert("map", &serde_json::json!({}));
+        assert_eq!(
+            render(
+                "{{ missing | default(value='a') }}|{{ empty | default(value='b') }}|{{ blank | default(value='c') }}|{{ blank | default(value='d', boolean=true) }}|{{ map.field | default(value='e') }}",
+                &context
+            ),
+            "a|b||d|e"
+        );
+    }
+
+    #[test]
+    fn test_striptags_matches_tera_one() {
+        let mut context = tera::Context::new();
+        context.insert(
+            "html",
+            "<p>Hi <!-- a > b --> there</p>\n<!-- a\nb --><br/> &amp; 1 < 2",
+        );
+        assert_eq!(
+            render("{{ html | striptags | safe }}", &context),
+            "Hi  there\n &amp; 1 < 2"
+        );
+    }
+
+    #[test]
+    fn test_date_and_urlencode_filters() {
+        let mut context = tera::Context::new();
+        context.insert("date", "2024-06-15T00:00:00Z");
+        context.insert("query", "a b&c");
+        assert_eq!(
+            render(
+                "{{ date | date(format=\"%B %d, %Y\") }}|{{ query | urlencode }}",
+                &context
+            ),
+            "June 15, 2024|a%20b%26c"
+        );
+    }
+
+    #[test]
+    fn test_toc_filter() {
+        let mut context = tera::Context::new();
+        context.insert(
+            "toc",
+            &vec![TocEntry {
+                level: 2,
+                id: "intro".to_string(),
+                title: "Intro & More".to_string(),
+            }],
+        );
+        assert_eq!(
+            render("{{ toc | toc | safe }}", &context),
+            "<ul class=\"toc\">\n    <li class=\"toc-level-2\"><a href=\"#intro\">Intro &amp; More</a></li>\n</ul>"
+        );
+    }
 }

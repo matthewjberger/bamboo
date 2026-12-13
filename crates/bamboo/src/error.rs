@@ -53,7 +53,7 @@ pub enum BambooError {
 
     /// Tera failed to compile or render a template.
     #[error("Template error: {0}")]
-    Template(#[from] tera::Error),
+    Template(tera::Error),
 
     /// A content file's frontmatter block was malformed (unclosed delimiter,
     /// unrecognized format, etc.).
@@ -215,6 +215,12 @@ pub enum BambooError {
         /// Path of the file that already claimed the URL.
         existing_path: PathBuf,
     },
+}
+
+impl From<tera::Error> for BambooError {
+    fn from(error: tera::Error) -> Self {
+        BambooError::Template(error)
+    }
 }
 
 /// Convenience alias for `Result<T, BambooError>` used throughout the crate.

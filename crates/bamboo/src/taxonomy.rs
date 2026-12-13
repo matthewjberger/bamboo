@@ -130,7 +130,7 @@ fn render_taxonomy(
     taxonomy_items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.slug.cmp(&b.slug)));
 
     let mut scoped = ScopedContext::new(base.clone());
-    scoped.insert(taxonomy_name, &taxonomy_items);
+    scoped.insert(taxonomy_name.to_string(), &taxonomy_items);
     scoped.insert("taxonomy_items", &taxonomy_items);
     scoped.insert("taxonomy_name", taxonomy_name);
     let mut rendered = vec![(
@@ -162,8 +162,8 @@ fn render_taxonomy(
                 let start = (page_number - 1) * per_page;
                 let end = (start + per_page).min(term.posts.len());
                 let prefix = format!("{taxonomy_name}/{slug}/");
-                scoped.insert(&templates.name_context_key, &term.name);
-                scoped.insert(&templates.slug_context_key, slug);
+                scoped.insert(templates.name_context_key.clone(), &term.name);
+                scoped.insert(templates.slug_context_key.clone(), slug);
                 scoped.insert("term_name", &term.name);
                 scoped.insert("term_slug", slug);
                 scoped.insert("taxonomy_name", taxonomy_name);

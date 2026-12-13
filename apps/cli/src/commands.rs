@@ -246,7 +246,7 @@ fn load_site(
         shortcode_dirs.push(site_shortcodes);
     }
     if !shortcode_dirs.is_empty() {
-        builder = builder.shortcode_dirs(&shortcode_dirs)?;
+        builder = builder.shortcode_dirs(&shortcode_dirs);
     }
 
     let site = builder.build()?;

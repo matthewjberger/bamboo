@@ -79,6 +79,7 @@ pub struct SiteBuilder {
     input_dir: PathBuf,
     include_drafts: bool,
     base_url_override: Option<String>,
+    shortcode_dirs: Option<Vec<PathBuf>>,
     shortcode_processor: Option<ShortcodeProcessor>,
     renderer: Option<MarkdownRenderer>,
     math_enabled: bool,
@@ -99,6 +100,7 @@ impl SiteBuilder {
             input_dir: input_dir.as_ref().to_path_buf(),
             include_drafts: false,
             base_url_override: None,
+            shortcode_dirs: None,
             shortcode_processor: None,
             renderer: None,
             math_enabled: false,
@@ -126,9 +128,9 @@ impl SiteBuilder {
     /// template with the same name in an earlier one, and every directory
     /// replaces the built-in shortcodes. Without this call, the builder
     /// scans the site's own `templates/shortcodes/`.
-    pub fn shortcode_dirs(mut self, dirs: &[PathBuf]) -> Result<Self> {
-        self.shortcode_processor = Some(ShortcodeProcessor::new(dirs)?);
-        Ok(self)
+    pub fn shortcode_dirs(mut self, dirs: &[PathBuf]) -> Self {
+        self.shortcode_dirs = Some(dirs.to_vec());
+        self
     }
 
     /// Points at a theme's `templates/` directory so shortcode `partials/`
@@ -160,33 +162,27 @@ impl SiteBuilder {
         renderer.set_base_url(&config.base_url);
         self.math_enabled = config.math;
 
-        if self.shortcode_processor.is_none() {
-            let mut dirs = Vec::new();
-            let site_shortcodes = self.input_dir.join("templates").join("shortcodes");
-            if site_shortcodes.is_dir() {
-                dirs.push(site_shortcodes);
-            }
-            self.shortcode_processor = Some(ShortcodeProcessor::new(&dirs)?);
-        }
-
         let content_dir = self.input_dir.join("content");
         let sources = self.read_sources(&content_dir, &config)?;
         let links = Arc::new(build_links(&sources)?);
         renderer.set_links(Arc::clone(&links));
         self.renderer = Some(renderer);
 
-        if let Some(ref mut processor) = self.shortcode_processor {
-            processor.register_builtin_default_partials()?;
-            if let Some(ref theme_templates) = self.theme_templates_dir {
-                processor.register_partials_from_directory(theme_templates)?;
-            }
-            let site_templates = self.input_dir.join("templates");
-            if site_templates.is_dir() {
-                processor.register_partials_from_directory(&site_templates)?;
-            }
-            processor.set_links(links);
-            processor.set_base_url(&config.base_url);
-        }
+        let site_templates = self.input_dir.join("templates");
+        let shortcode_dirs = match &self.shortcode_dirs {
+            Some(dirs) => dirs.clone(),
+            None => vec![site_templates.join("shortcodes")],
+        };
+        let partial_template_dirs: Vec<PathBuf> = self
+            .theme_templates_dir
+            .iter()
+            .cloned()
+            .chain(std::iter::once(site_templates))
+            .collect();
+        let mut processor = ShortcodeProcessor::new(&shortcode_dirs, &partial_template_dirs)?;
+        processor.set_links(links);
+        processor.set_base_url(&config.base_url);
+        self.shortcode_processor = Some(processor);
 
         let mut loaded = self.render_sources(sources)?;
         let data = load_data(&self.input_dir)?;

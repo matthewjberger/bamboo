@@ -27,15 +27,15 @@
     <link rel="stylesheet" href="{{ site.config.base_url | safe }}/style.css">
     {% if site.config.favicon %}
     {%- set favicon_href = site.config.favicon -%}
-    {%- if favicon_href is starting_with("/") -%}
+    {%- if favicon_href is starting_with(pat="/") -%}
       {%- set favicon_href = site.config.base_url ~ favicon_href -%}
     {%- endif -%}
     {%- set favicon_type = "" -%}
-    {%- if favicon_href is ending_with(".svg") -%}
+    {%- if favicon_href is ending_with(pat=".svg") -%}
       {%- set favicon_type = "image/svg+xml" -%}
-    {%- elif favicon_href is ending_with(".png") -%}
+    {%- elif favicon_href is ending_with(pat=".png") -%}
       {%- set favicon_type = "image/png" -%}
-    {%- elif favicon_href is ending_with(".ico") -%}
+    {%- elif favicon_href is ending_with(pat=".ico") -%}
       {%- set favicon_type = "image/x-icon" -%}
     {%- endif -%}
     <link rel="icon"{% if favicon_type %} type="{{ favicon_type }}"{% endif %} href="{{ favicon_href | safe }}">
@@ -87,13 +87,13 @@
         {%- set meta_description = post.excerpt | default(value=site.config.description | default(value="")) -%}
         {%- set meta_type = "article" -%}
         {%- set meta_url = site.config.base_url ~ "/posts/" ~ post.slug ~ "/" -%}
-        {%- set meta_image = post.frontmatter.extra.image | default(value=site.config.extra.og_image | default(value="")) -%}
+        {%- set meta_image = post.frontmatter.extra?.image | default(value=site.config.extra.og_image | default(value="")) -%}
     {%- elif page is defined and page.slug != "index" -%}
         {%- set meta_title = page.title ~ " | " ~ site.config.title -%}
-        {%- set meta_description = page.frontmatter.extra.description | default(value=site.config.description | default(value="")) -%}
+        {%- set meta_description = page.frontmatter.extra?.description | default(value=site.config.description | default(value="")) -%}
         {%- set meta_type = "website" -%}
         {%- set meta_url = site.config.base_url ~ "/" ~ page.slug ~ "/" -%}
-        {%- set meta_image = page.frontmatter.extra.image | default(value=site.config.extra.og_image | default(value="")) -%}
+        {%- set meta_image = page.frontmatter.extra?.image | default(value=site.config.extra.og_image | default(value="")) -%}
     {%- else -%}
         {%- set meta_title = site.config.title -%}
         {%- set meta_description = site.config.description | default(value="") -%}
@@ -102,9 +102,9 @@
         {%- set meta_image = site.config.extra.og_image | default(value="") -%}
     {%- endif -%}
     {%- if meta_image == "" and site.config.extra.author_profile -%}
-        {%- set meta_image = site.config.extra.author_profile.avatar | default(value="") -%}
+        {%- set meta_image = site.config.extra.author_profile?.avatar | default(value="") -%}
     {%- endif -%}
-    {%- if meta_image and not (meta_image is starting_with("http")) and not (meta_image is starting_with("//")) -%}
+    {%- if meta_image and not (meta_image is starting_with(pat="http")) and not (meta_image is starting_with(pat="//")) -%}
         {%- set meta_image = site.config.base_url ~ meta_image -%}
     {%- endif -%}
     <meta name="description" content="{{ meta_description }}">

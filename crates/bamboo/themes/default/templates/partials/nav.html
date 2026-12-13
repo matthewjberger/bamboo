@@ -11,8 +11,8 @@
                 {% endfor %}
             {% else %}
                 {% for page in site.pages %}
-                {% if page.slug != "index" and page.slug != "404" and not (page.slug is containing("/")) %}
-                <a href="{{ site.config.base_url | safe }}/{{ page.slug }}/" class="text-gray-600 dark:text-gray-300 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors whitespace-nowrap">{{ page.title }}</a>
+                {% if page.slug != "index" and page.slug != "404" and not (page.slug is containing(pat="/")) %}
+                <a href="{{ site.config.base_url | safe }}{{ page.url }}" class="text-gray-600 dark:text-gray-300 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors whitespace-nowrap">{{ page.title }}</a>
                 {% endif %}
                 {% endfor %}
             {% endif %}
@@ -49,8 +49,8 @@
             {% endfor %}
         {% else %}
             {% for page in site.pages %}
-            {% if page.slug != "index" and page.slug != "404" and not (page.slug is containing("/")) %}
-            <a href="{{ site.config.base_url | safe }}/{{ page.slug }}/" class="block py-2 text-gray-600 dark:text-gray-300 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors">{{ page.title }}</a>
+            {% if page.slug != "index" and page.slug != "404" and not (page.slug is containing(pat="/")) %}
+            <a href="{{ site.config.base_url | safe }}{{ page.url }}" class="block py-2 text-gray-600 dark:text-gray-300 hover:text-blue-500 dark:hover:text-blue-400 font-medium transition-colors">{{ page.title }}</a>
             {% endif %}
             {% endfor %}
         {% endif %}

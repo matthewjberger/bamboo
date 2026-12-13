@@ -277,7 +277,7 @@ Shortcode templates also receive a `base_url` variable matching `site.config.bas
 
 ```html
 <!-- templates/shortcodes/download.html -->
-{% if src is starting_with("http") %}
+{% if src is starting_with(pat="http") %}
   {% set resolved = src %}
 {% else %}
   {% set resolved = base_url ~ src %}
@@ -287,7 +287,7 @@ Shortcode templates also receive a `base_url` variable matching `site.config.bas
 
 ## Templating
 
-Bamboo uses [Tera](https://keats.github.io/tera/) for templating. Templates live in your theme's `templates/` directory. Site-level templates in `templates/` override theme templates.
+Bamboo uses [Tera 2](https://keats.github.io/tera/) for templating. Templates live in your theme's `templates/` directory. Site-level templates in `templates/` override theme templates.
 
 ### Template Context
 
@@ -369,6 +369,21 @@ Bamboo uses [Tera](https://keats.github.io/tera/) for templating. Templates live
 | `reading_time` | Estimated minutes to read content |
 | `word_count` | Count words in content |
 | `toc` | Render table of contents as HTML (use with `\| safe`) |
+| `striptags` | Remove HTML tags and comments |
+| `date` | Format a date, for example `date(format="%B %d, %Y")`. Formats use [jiff strftime](https://docs.rs/jiff/latest/jiff/fmt/strtime/index.html) |
+| `urlencode` | Percent-encode text for use in a URL |
+| `default` | `default(value=x)` gives `x` when the value is missing or null. Add `boolean=true` to also replace empty and false values |
+
+### Tera 2 Syntax
+
+Themes written for Tera 1 need these changes:
+
+- Tests take keyword arguments: `is starting_with(pat="http")`, `is ending_with(pat=".pdf")`, `is containing(pat="/")`.
+- Tera 2 has no `concat` filter. Use an array spread: `{% set_global all_tags = [...all_tags, ...post.tags] %}`.
+- Index arrays with brackets: `items[0]`, not `items.0`.
+- A path such as `a.b.c` is an error when `a` or `b` is missing. Only the last field can be missing. Use optional chaining (`a?.b?.c`) for a path that can stop early, for example `post.frontmatter.extra?.image`.
+- Printing a missing variable with `{{ }}` is an error. Use `default`, `is defined` or an `if` test first.
+- Tera 2 does not escape `/` in HTML output.
 
 ### Template Example
 
