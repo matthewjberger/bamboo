@@ -85,127 +85,89 @@ impl MarkdownRenderer {
         options.insert(Options::ENABLE_TASKLISTS);
         options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
-        let parser = Parser::new_ext(content, options);
-        let mut html_output = String::new();
-        let mut in_code_block = false;
-        let mut code_block_lang: Option<String> = None;
-        let mut code_block_content = String::new();
-        let mut toc = Vec::new();
-        let mut in_heading = false;
-        let mut heading_level: u32 = 0;
-        let mut heading_plain_text = String::new();
-        let mut heading_events: Vec<Event<'_>> = Vec::new();
-        let mut used_heading_ids: HashSet<String> = HashSet::new();
-
         let theme = &self.theme_set.themes[&self.theme_name];
+        let mut events: Vec<Event<'_>> = Vec::new();
+        let mut toc = Vec::new();
+        let mut used_heading_ids: HashSet<String> = HashSet::new();
+        let mut heading: Option<PendingHeading<'_>> = None;
+        let mut code_block: Option<PendingCodeBlock> = None;
 
-        for event in parser {
+        for event in Parser::new_ext(content, options) {
             let event = self.rewrite_internal_link(event);
             match event {
-                Event::Start(Tag::Heading { level, .. }) => {
-                    in_heading = true;
-                    heading_level = heading_level_to_u32(level);
-                    heading_plain_text.clear();
-                    heading_events.clear();
+                Event::Start(Tag::Heading {
+                    level,
+                    id,
+                    classes,
+                    attrs,
+                }) => {
+                    heading = Some(PendingHeading {
+                        level: heading_level_to_u32(level),
+                        custom_id: id.map(|value| value.to_string()),
+                        classes: classes.iter().map(|class| class.to_string()).collect(),
+                        attributes: attrs
+                            .iter()
+                            .map(|(key, value)| {
+                                (
+                                    key.to_string(),
+                                    value.as_ref().map(|value| value.to_string()),
+                                )
+                            })
+                            .collect(),
+                        plain_text: String::new(),
+                        events: Vec::new(),
+                    });
                 }
                 Event::End(TagEnd::Heading(..)) => {
-                    in_heading = false;
-                    let base_id = slugify(&heading_plain_text);
-                    let heading_id = if used_heading_ids.contains(&base_id) {
-                        let mut suffix = 1;
-                        loop {
-                            let candidate = format!("{}-{}", base_id, suffix);
-                            if !used_heading_ids.contains(&candidate) {
-                                break candidate;
-                            }
-                            suffix += 1;
-                        }
-                    } else {
-                        base_id
-                    };
-                    used_heading_ids.insert(heading_id.clone());
-
-                    let mut heading_html = String::new();
-                    pulldown_cmark::html::push_html(&mut heading_html, heading_events.drain(..));
-
-                    toc.push(TocEntry {
-                        level: heading_level,
-                        id: heading_id.clone(),
-                        title: heading_plain_text.clone(),
-                    });
-                    html_output.push_str(&format!(
-                        "<h{level} id=\"{id}\"><a class=\"anchor\" href=\"#{id}\">#</a>{text}</h{level}>\n",
-                        level = heading_level,
-                        id = escape_html(&heading_id),
-                        text = heading_html,
-                    ));
-                }
-                Event::Start(Tag::CodeBlock(kind)) => {
-                    in_code_block = true;
-                    code_block_lang = match kind {
-                        CodeBlockKind::Fenced(lang) => {
-                            let lang_str = lang.as_ref();
-                            if lang_str.is_empty() {
-                                None
-                            } else {
-                                Some(lang_str.to_string())
-                            }
-                        }
-                        CodeBlockKind::Indented => None,
-                    };
-                    code_block_content.clear();
-                }
-                Event::End(TagEnd::CodeBlock) => {
-                    in_code_block = false;
-                    let rendered = render_code_block(
-                        &code_block_content,
-                        code_block_lang.as_deref(),
-                        &self.syntax_set,
-                        theme,
-                    );
-                    html_output.push_str(&rendered);
-                    code_block_lang = None;
-                }
-                Event::Text(ref text) if in_heading => {
-                    heading_plain_text.push_str(text);
-                    heading_events.push(event);
-                }
-                Event::Code(ref code) if in_heading => {
-                    heading_plain_text.push_str(code);
-                    heading_events.push(event);
-                }
-                _ if in_heading => {
-                    heading_events.push(event);
-                }
-                Event::Text(text) => {
-                    if in_code_block {
-                        code_block_content.push_str(&text);
-                    } else {
-                        let mut temp = String::new();
-                        pulldown_cmark::html::push_html(
-                            &mut temp,
-                            std::iter::once(Event::Text(text)),
-                        );
-                        html_output.push_str(&temp);
+                    if let Some(pending) = heading.take() {
+                        let html = finish_heading(pending, &mut used_heading_ids, &mut toc);
+                        events.push(Event::Html(CowStr::from(html)));
                     }
                 }
-                Event::Code(code) => {
-                    html_output.push_str("<code>");
-                    html_output.push_str(&escape_html(&code));
-                    html_output.push_str("</code>");
+                event if heading.is_some() => {
+                    if let Some(pending) = heading.as_mut() {
+                        if let Event::Text(text) | Event::Code(text) = &event {
+                            pending.plain_text.push_str(text);
+                        }
+                        pending.events.push(event);
+                    }
                 }
-                other => {
-                    let mut temp = String::new();
-                    pulldown_cmark::html::push_html(&mut temp, std::iter::once(other));
-                    html_output.push_str(&temp);
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    let language = match kind {
+                        CodeBlockKind::Fenced(language) if !language.is_empty() => {
+                            Some(language.to_string())
+                        }
+                        _ => None,
+                    };
+                    code_block = Some(PendingCodeBlock {
+                        language,
+                        content: String::new(),
+                    });
                 }
+                Event::End(TagEnd::CodeBlock) => {
+                    if let Some(block) = code_block.take() {
+                        let html = render_code_block(
+                            &block.content,
+                            block.language.as_deref(),
+                            &self.syntax_set,
+                            theme,
+                        );
+                        events.push(Event::Html(CowStr::from(html)));
+                    }
+                }
+                Event::Text(text) if code_block.is_some() => {
+                    if let Some(block) = code_block.as_mut() {
+                        block.content.push_str(&text);
+                    }
+                }
+                other => events.push(other),
             }
         }
 
-        RenderedMarkdown {
-            html: html_output,
-            toc,
-        }
+        let mut html = String::with_capacity(content.len() * 2);
+        pulldown_cmark::html::push_html(&mut html, events.into_iter());
+
+        RenderedMarkdown { html, toc }
     }
 
     fn rewrite_internal_link<'a>(&self, event: Event<'a>) -> Event<'a> {
@@ -255,6 +217,79 @@ impl MarkdownRenderer {
             format!("{base}/{url_path}/")
         };
         CowStr::from(format!("{target}{suffix}"))
+    }
+}
+
+struct PendingHeading<'a> {
+    level: u32,
+    custom_id: Option<String>,
+    classes: Vec<String>,
+    attributes: Vec<(String, Option<String>)>,
+    plain_text: String,
+    events: Vec<Event<'a>>,
+}
+
+struct PendingCodeBlock {
+    language: Option<String>,
+    content: String,
+}
+
+fn finish_heading(
+    pending: PendingHeading<'_>,
+    used_heading_ids: &mut HashSet<String>,
+    toc: &mut Vec<TocEntry>,
+) -> String {
+    let heading_id = match pending.custom_id {
+        Some(custom_id) => custom_id,
+        None => unique_heading_id(slugify(&pending.plain_text), used_heading_ids),
+    };
+    used_heading_ids.insert(heading_id.clone());
+
+    let mut inner_html = String::new();
+    pulldown_cmark::html::push_html(&mut inner_html, pending.events.into_iter());
+
+    let mut extra_attributes = String::new();
+    if !pending.classes.is_empty() {
+        extra_attributes.push_str(&format!(
+            " class=\"{}\"",
+            escape_html(&pending.classes.join(" "))
+        ));
+    }
+    for (key, value) in &pending.attributes {
+        match value {
+            Some(value) => extra_attributes.push_str(&format!(
+                " {}=\"{}\"",
+                escape_html(key),
+                escape_html(value)
+            )),
+            None => extra_attributes.push_str(&format!(" {}", escape_html(key))),
+        }
+    }
+
+    let escaped_id = escape_html(&heading_id);
+    toc.push(TocEntry {
+        level: pending.level,
+        id: heading_id,
+        title: pending.plain_text,
+    });
+
+    format!(
+        "<h{level} id=\"{escaped_id}\"{extra_attributes}><a class=\"anchor\" href=\"#{escaped_id}\">#</a>{inner_html}</h{level}>\n",
+        level = pending.level,
+    )
+}
+
+fn unique_heading_id(base_id: String, used_heading_ids: &HashSet<String>) -> String {
+    if !used_heading_ids.contains(&base_id) {
+        return base_id;
+    }
+    let mut suffix = 1;
+    loop {
+        let candidate = format!("{}-{}", base_id, suffix);
+        if !used_heading_ids.contains(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -899,6 +934,73 @@ mod tests {
         let output = render(input);
         assert!(output.html.contains("id=\"my-heading\""));
         assert!(output.html.contains("href=\"#my-heading\""));
+    }
+
+    #[test]
+    fn test_table_body_cells_are_td_with_alignment() {
+        let input = "| Left | Right |\n|:-----|------:|\n| a | b |";
+        let output = render(input);
+        assert!(
+            output
+                .html
+                .contains("<th style=\"text-align: left\">Left</th>")
+        );
+        assert!(
+            output
+                .html
+                .contains("<td style=\"text-align: left\">a</td>")
+        );
+        assert!(
+            output
+                .html
+                .contains("<td style=\"text-align: right\">b</td>")
+        );
+        assert!(
+            !output
+                .html
+                .contains("<th style=\"text-align: left\">a</th>")
+        );
+    }
+
+    #[test]
+    fn test_image_alt_text_in_attribute() {
+        let input = "![A red cat](/cat.png \"Title\")";
+        let output = render(input);
+        assert!(
+            output
+                .html
+                .contains("<img src=\"/cat.png\" alt=\"A red cat\" title=\"Title\" />")
+        );
+    }
+
+    #[test]
+    fn test_footnotes_numbered_in_order() {
+        let input = "One[^a] and two[^b].\n\n[^a]: First.\n[^b]: Second.";
+        let output = render(input);
+        assert!(output.html.contains("<a href=\"#a\">1</a>"));
+        assert!(output.html.contains("<a href=\"#b\">2</a>"));
+        assert!(
+            output
+                .html
+                .contains("<sup class=\"footnote-definition-label\">2</sup>")
+        );
+    }
+
+    #[test]
+    fn test_custom_heading_id_and_classes() {
+        let input = "## Custom {#my-id .wide}";
+        let output = render(input);
+        assert!(output.html.contains("<h2 id=\"my-id\" class=\"wide\">"));
+        assert!(output.html.contains("href=\"#my-id\""));
+        assert_eq!(output.toc[0].id, "my-id");
+        assert_eq!(output.toc[0].title, "Custom");
+    }
+
+    #[test]
+    fn test_duplicate_heading_ids_get_suffix() {
+        let output = render("## Same\n\n## Same");
+        assert!(output.html.contains("id=\"same\""));
+        assert!(output.html.contains("id=\"same-1\""));
     }
 
     #[test]
