@@ -5,15 +5,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use oxc_allocator::Allocator;
-use oxc_codegen::{Codegen, CodegenOptions};
-use oxc_minifier::{CompressOptions, MangleOptions, Minifier, MinifierOptions};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::error::{BambooError, Result};
+use crate::javascript;
 use crate::output::{OutputFile, SiteOutput, has_extension};
 
 pub(crate) struct AssetConfig {
@@ -28,8 +24,8 @@ pub(crate) fn process_assets(output: &mut SiteOutput, config: &AssetConfig) -> R
 
     if config.minify {
         output.transform_text(&["css"], |path, source| minify_css(path, source).map(Some))?;
-        output.transform_text(&["js"], |path, source| {
-            minify_javascript(path, source).map(Some)
+        output.transform_text(&["js", "mjs"], |path, source| {
+            javascript::minify_file(path, source).map(Some)
         })?;
     }
 
@@ -41,9 +37,11 @@ pub(crate) fn process_assets(output: &mut SiteOutput, config: &AssetConfig) -> R
     if config.minify {
         let mut minify_config = minify_html::Cfg::new();
         minify_config.minify_css = true;
-        minify_config.minify_js = true;
+        minify_config.minify_js = false;
         minify_config.keep_closing_tags = true;
-        output.transform_text(&["html"], |_, html| {
+        output.transform_text(&["html"], |path, html| {
+            let scripts_minified = javascript::minify_inline_scripts(path, html)?;
+            let html = scripts_minified.as_deref().unwrap_or(html);
             let minified = minify_html::minify(html.as_bytes(), &minify_config);
             Ok(Some(String::from_utf8_lossy(&minified).into_owned()))
         })?;
@@ -145,30 +143,6 @@ fn minify_css(path: &str, source: &str) -> Result<String> {
         })
         .map_err(|error| minify_error(error.to_string()))?;
     Ok(result.code)
-}
-
-fn minify_javascript(path: &str, source: &str) -> Result<String> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::default()).parse();
-    if let Some(error) = parsed.errors.first() {
-        return Err(BambooError::Minify {
-            path: path.to_string(),
-            message: error.to_string(),
-        });
-    }
-    let mut program = parsed.program;
-    Minifier::new(MinifierOptions {
-        mangle: Some(MangleOptions::default()),
-        compress: Some(CompressOptions::safest()),
-    })
-    .minify(&allocator, &mut program);
-    Ok(Codegen::new()
-        .with_options(CodegenOptions {
-            minify: true,
-            ..CodegenOptions::default()
-        })
-        .build(&program)
-        .code)
 }
 
 fn compile_sass_files(output: &mut SiteOutput, load_paths: &[PathBuf]) -> Result<()> {
@@ -289,23 +263,6 @@ mod tests {
         let html = output.text("index.html").unwrap();
         assert!(html.starts_with("<!doctype html>") || html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("Hello") && !html.contains("\n    "));
-    }
-
-    #[test]
-    fn test_javascript_minification_is_deterministic() {
-        let source = "const first = 'dark'; const second = 'ready'; const third = 'theme'; window.result = [first, second, third, first, second, third];";
-        let expected = minify_javascript("a.js", source).unwrap();
-        for _ in 0..20 {
-            assert_eq!(minify_javascript("a.js", source).unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn test_invalid_javascript_is_an_error() {
-        assert!(matches!(
-            minify_javascript("broken.js", "function ("),
-            Err(BambooError::Minify { .. })
-        ));
     }
 
     #[test]

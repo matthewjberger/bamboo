@@ -43,6 +43,7 @@ mod error;
 mod feeds;
 mod fields;
 mod images;
+mod javascript;
 mod links;
 mod output;
 mod parsing;
