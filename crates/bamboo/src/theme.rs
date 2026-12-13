@@ -450,42 +450,18 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn test_render_site_basic() {
-        use crate::types::*;
-        use std::collections::HashMap;
-
-        let site = Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        };
-
+    fn write_site(site: &Site) -> tempfile::TempDir {
         let output_dir = tempfile::TempDir::new().unwrap();
         let engine = ThemeEngine::new("default").unwrap();
         crate::output::OutputWriter::new()
-            .write(&engine.render_site(&site).unwrap(), output_dir.path())
+            .write(&engine.render_site(site).unwrap(), output_dir.path())
             .unwrap();
+        output_dir
+    }
+
+    #[test]
+    fn test_render_site_basic() {
+        let output_dir = write_site(&crate::test_support::site());
 
         assert!(output_dir.path().join("index.html").exists());
         assert!(output_dir.path().join("404.html").exists());
@@ -498,88 +474,13 @@ mod tests {
 
     #[test]
     fn test_render_site_with_posts() {
-        use crate::types::*;
-        use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-        use std::collections::HashMap;
+        let mut site = crate::test_support::site();
+        site.pages
+            .push(crate::test_support::page("about", "/about/"));
+        site.posts
+            .push(crate::test_support::post("hello", &["test"], &["general"]));
 
-        let date = Utc.from_utc_datetime(
-            &NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_time(NaiveTime::MIN),
-        );
-
-        let site = Site {
-            config: SiteConfig {
-                title: "Test Blog".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: Some("A test blog".to_string()),
-                author: Some("Author".to_string()),
-                language: Some("en".to_string()),
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![Page {
-                content: Content {
-                    slug: "about".to_string(),
-                    title: "About".to_string(),
-                    html: "<p>About page</p>".to_string(),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from("about/index.html"),
-                    template: None,
-                    weight: 0,
-                    word_count: 2,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: "/about/".to_string(),
-                    excerpt: None,
-                },
-                draft: false,
-                redirect_from: vec![],
-            }],
-            posts: vec![Post {
-                content: Content {
-                    slug: "hello".to_string(),
-                    title: "Hello".to_string(),
-                    html: "<p>Hello world</p>".to_string(),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from("posts/hello/index.html"),
-                    template: None,
-                    weight: 0,
-                    word_count: 2,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: "/posts/hello/".to_string(),
-                    excerpt: Some("Hello world".to_string()),
-                },
-                date,
-                draft: false,
-                tags: vec!["test".to_string()],
-                categories: vec!["general".to_string()],
-                taxonomies_map: HashMap::from([
-                    ("tags".to_string(), vec!["test".to_string()]),
-                    ("categories".to_string(), vec!["general".to_string()]),
-                ]),
-                redirect_from: vec![],
-            }],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        };
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        let engine = ThemeEngine::new("default").unwrap();
-        crate::output::OutputWriter::new()
-            .write(&engine.render_site(&site).unwrap(), output_dir.path())
-            .unwrap();
+        let output_dir = write_site(&site);
 
         assert!(output_dir.path().join("about/index.html").exists());
         assert!(output_dir.path().join("posts/hello/index.html").exists());
@@ -597,73 +498,17 @@ mod tests {
 
     #[test]
     fn test_render_pagination() {
-        use crate::types::*;
-        use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-        use std::collections::HashMap;
-
-        let date = Utc.from_utc_datetime(
-            &NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_time(NaiveTime::MIN),
-        );
-
-        let mut posts = Vec::new();
+        let mut site = crate::test_support::site();
+        site.config.posts_per_page = 1;
         for index in 0..3 {
-            posts.push(Post {
-                content: Content {
-                    slug: format!("post-{}", index),
-                    title: format!("Post {}", index),
-                    html: format!("<p>Post {}</p>", index),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from(format!("posts/post-{}/index.html", index)),
-                    template: None,
-                    weight: 0,
-                    word_count: 2,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: format!("/posts/post-{}/", index),
-                    excerpt: None,
-                },
-                date,
-                draft: false,
-                tags: vec![],
-                categories: vec![],
-                taxonomies_map: HashMap::new(),
-                redirect_from: vec![],
-            });
+            site.posts.push(crate::test_support::post(
+                &format!("post-{index}"),
+                &[],
+                &[],
+            ));
         }
 
-        let site = Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 1,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts,
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        };
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        let engine = ThemeEngine::new("default").unwrap();
-        crate::output::OutputWriter::new()
-            .write(&engine.render_site(&site).unwrap(), output_dir.path())
-            .unwrap();
+        let output_dir = write_site(&site);
 
         assert!(output_dir.path().join("page/2/index.html").exists());
         assert!(output_dir.path().join("page/3/index.html").exists());
@@ -671,68 +516,24 @@ mod tests {
 
     #[test]
     fn test_render_collection_pagination() {
-        use crate::types::*;
-        use std::collections::HashMap;
-
-        let items: Vec<CollectionItem> = (0..3)
-            .map(|index| CollectionItem {
-                content: Content {
-                    slug: format!("item-{}", index),
-                    title: format!("Item {}", index),
-                    html: format!("<p>Item {}</p>", index),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from(format!("docs/item-{}/index.html", index)),
-                    template: None,
-                    weight: 0,
-                    word_count: 2,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: format!("/docs/item-{}/", index),
-                    excerpt: None,
-                },
-            })
-            .collect();
-
-        let mut collections = HashMap::new();
-        collections.insert(
+        let mut site = crate::test_support::site();
+        site.config.posts_per_page = 1;
+        site.collections.insert(
             "docs".to_string(),
-            Collection {
+            crate::types::Collection {
                 name: "docs".to_string(),
-                items,
+                items: (0..3)
+                    .map(|index| crate::types::CollectionItem {
+                        content: crate::test_support::content(
+                            &format!("item-{index}"),
+                            &format!("/docs/item-{index}/"),
+                        ),
+                    })
+                    .collect(),
             },
         );
 
-        let site = Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 1,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![],
-            collections,
-            data: HashMap::new(),
-            assets: vec![],
-        };
-
-        let output_dir = tempfile::TempDir::new().unwrap();
-        let engine = ThemeEngine::new("default").unwrap();
-        crate::output::OutputWriter::new()
-            .write(&engine.render_site(&site).unwrap(), output_dir.path())
-            .unwrap();
+        let output_dir = write_site(&site);
 
         assert!(output_dir.path().join("docs/index.html").exists());
         assert!(output_dir.path().join("docs/page/2/index.html").exists());

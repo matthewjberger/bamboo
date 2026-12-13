@@ -142,107 +142,24 @@ pub(crate) fn generate_sitemap(site: &Site) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
+    use crate::test_support::{content, page, post, site};
+    use crate::types::{Collection, CollectionItem};
 
-    fn minimal_site() -> Site {
-        Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        }
-    }
-
-    fn make_post(slug: &str, tags: Vec<&str>, categories: Vec<&str>) -> Post {
-        let date = Utc.from_utc_datetime(
-            &NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_time(NaiveTime::MIN),
-        );
-        Post {
-            content: Content {
-                slug: slug.to_string(),
-                title: slug.to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from(format!("posts/{}/index.html", slug)),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: format!("/posts/{}/", slug),
-                excerpt: None,
-            },
-            date,
-            draft: false,
-            tags: tags.iter().map(|tag| String::from(*tag)).collect(),
-            categories: categories
-                .iter()
-                .map(|category| String::from(*category))
+    fn docs_collection(count: usize) -> Collection {
+        Collection {
+            name: "docs".to_string(),
+            items: (0..count)
+                .map(|index| CollectionItem {
+                    content: content(&format!("item-{index}"), &format!("/docs/item-{index}/")),
+                })
                 .collect(),
-            taxonomies_map: {
-                let mut map = std::collections::HashMap::new();
-                let tag_vec: Vec<String> = tags.iter().map(|tag| String::from(*tag)).collect();
-                let cat_vec: Vec<String> = categories
-                    .iter()
-                    .map(|category| String::from(*category))
-                    .collect();
-                if !tag_vec.is_empty() {
-                    map.insert("tags".to_string(), tag_vec);
-                }
-                if !cat_vec.is_empty() {
-                    map.insert("categories".to_string(), cat_vec);
-                }
-                map
-            },
-            redirect_from: vec![],
         }
     }
 
     #[test]
     fn test_sitemap_basic_urls() {
-        let mut site = minimal_site();
-        site.pages.push(Page {
-            content: Content {
-                slug: "about".to_string(),
-                title: "About".to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from("about/index.html"),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: "/about/".to_string(),
-                excerpt: None,
-            },
-            draft: false,
-            redirect_from: vec![],
-        });
+        let mut site = site();
+        site.pages.push(page("about", "/about/"));
         let content = generate_sitemap(&site);
         assert!(content.contains("https://example.com/"));
         assert!(content.contains("https://example.com/about/"));
@@ -250,34 +167,16 @@ mod tests {
 
     #[test]
     fn test_sitemap_excludes_404() {
-        let mut site = minimal_site();
-        site.pages.push(Page {
-            content: Content {
-                slug: "404".to_string(),
-                title: "Not Found".to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from("404.html"),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: "/404/".to_string(),
-                excerpt: None,
-            },
-            draft: false,
-            redirect_from: vec![],
-        });
+        let mut site = site();
+        site.pages.push(page("404", "/404/"));
         let content = generate_sitemap(&site);
         assert!(!content.contains("/404/"));
     }
 
     #[test]
     fn test_sitemap_tags_and_categories() {
-        let mut site = minimal_site();
-        site.posts
-            .push(make_post("hello", vec!["rust"], vec!["tech"]));
+        let mut site = site();
+        site.posts.push(post("hello", &["rust"], &["tech"]));
         let content = generate_sitemap(&site);
         assert!(content.contains("/tags/"));
         assert!(content.contains("/tags/rust/"));
@@ -287,75 +186,30 @@ mod tests {
 
     #[test]
     fn test_sitemap_pagination() {
-        let mut site = minimal_site();
+        let mut site = site();
         site.config.posts_per_page = 1;
-        site.posts.push(make_post("a", vec![], vec![]));
-        site.posts.push(make_post("b", vec![], vec![]));
+        site.posts.push(post("a", &[], &[]));
+        site.posts.push(post("b", &[], &[]));
         let content = generate_sitemap(&site);
         assert!(content.contains("/page/2/"));
     }
 
     #[test]
     fn test_sitemap_collections() {
-        let mut site = minimal_site();
-        site.collections.insert(
-            "docs".to_string(),
-            Collection {
-                name: "docs".to_string(),
-                items: vec![CollectionItem {
-                    content: Content {
-                        slug: "intro".to_string(),
-                        title: "Intro".to_string(),
-                        html: String::new(),
-                        frontmatter: Frontmatter::default(),
-                        path: PathBuf::from("docs/intro/index.html"),
-                        template: None,
-                        weight: 0,
-                        word_count: 0,
-                        reading_time: 0,
-                        toc: vec![],
-                        url: "/docs/intro/".to_string(),
-                        excerpt: None,
-                    },
-                }],
-            },
-        );
+        let mut site = site();
+        site.collections
+            .insert("docs".to_string(), docs_collection(1));
         let content = generate_sitemap(&site);
         assert!(content.contains("/docs/"));
-        assert!(content.contains("/docs/intro/"));
+        assert!(content.contains("/docs/item-0/"));
     }
 
     #[test]
     fn test_sitemap_collection_pagination() {
-        let mut site = minimal_site();
+        let mut site = site();
         site.config.posts_per_page = 1;
-
-        let items: Vec<CollectionItem> = (0..3)
-            .map(|index| CollectionItem {
-                content: Content {
-                    slug: format!("item-{}", index),
-                    title: format!("Item {}", index),
-                    html: String::new(),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from(format!("docs/item-{}/index.html", index)),
-                    template: None,
-                    weight: 0,
-                    word_count: 0,
-                    reading_time: 0,
-                    toc: vec![],
-                    url: format!("/docs/item-{}/", index),
-                    excerpt: None,
-                },
-            })
-            .collect();
-
-        site.collections.insert(
-            "docs".to_string(),
-            Collection {
-                name: "docs".to_string(),
-                items,
-            },
-        );
+        site.collections
+            .insert("docs".to_string(), docs_collection(3));
         let content = generate_sitemap(&site);
         assert!(content.contains("/docs/"));
         assert!(content.contains("/docs/page/2/"));

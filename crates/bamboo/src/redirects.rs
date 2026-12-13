@@ -114,72 +114,14 @@ pub(crate) fn add_redirects(site: &Site, output: &mut SiteOutput) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-
-    fn minimal_site() -> Site {
-        Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        }
-    }
-
-    fn make_date() -> chrono::DateTime<Utc> {
-        Utc.from_utc_datetime(
-            &NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_time(NaiveTime::MIN),
-        )
-    }
+    use crate::test_support::{page, post, site};
 
     #[test]
     fn test_post_redirects() {
-        let mut site = minimal_site();
-        site.posts.push(Post {
-            content: Content {
-                slug: "new-post".to_string(),
-                title: "New Post".to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from("posts/new-post/index.html"),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: "/posts/new-post/".to_string(),
-                excerpt: None,
-            },
-            date: make_date(),
-            draft: false,
-            tags: vec![],
-            categories: vec![],
-            taxonomies_map: std::collections::HashMap::new(),
-            redirect_from: vec!["/old-post/".to_string()],
-        });
+        let mut site = site();
+        let mut new_post = post("new-post", &[], &[]);
+        new_post.redirect_from = vec!["/old-post/".to_string()];
+        site.posts.push(new_post);
 
         let mut output = SiteOutput::default();
         add_redirects(&site, &mut output).unwrap();
@@ -191,25 +133,10 @@ mod tests {
 
     #[test]
     fn test_page_redirects() {
-        let mut site = minimal_site();
-        site.pages.push(Page {
-            content: Content {
-                slug: "new-page".to_string(),
-                title: "New Page".to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from("new-page/index.html"),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: "/new-page/".to_string(),
-                excerpt: None,
-            },
-            draft: false,
-            redirect_from: vec!["/old-page/".to_string()],
-        });
+        let mut site = site();
+        let mut new_page = page("new-page", "/new-page/");
+        new_page.redirect_from = vec!["/old-page/".to_string()];
+        site.pages.push(new_page);
 
         let mut output = SiteOutput::default();
         add_redirects(&site, &mut output).unwrap();
@@ -219,17 +146,10 @@ mod tests {
 
     #[test]
     fn test_redirect_targets_the_permalink() {
-        let mut site = minimal_site();
-        site.pages.push(Page {
-            content: Content {
-                slug: "about".to_string(),
-                url: "/about-me/".to_string(),
-                path: PathBuf::from("about-me/index.html"),
-                ..Content::default()
-            },
-            draft: false,
-            redirect_from: vec!["/old-about/".to_string()],
-        });
+        let mut site = site();
+        let mut about = page("about", "/about-me/");
+        about.redirect_from = vec!["/old-about/".to_string()];
+        site.pages.push(about);
 
         let mut output = SiteOutput::default();
         add_redirects(&site, &mut output).unwrap();
@@ -255,29 +175,10 @@ mod tests {
 
     #[test]
     fn test_redirect_to_an_existing_output_path_is_an_error() {
-        let mut site = minimal_site();
-        site.posts.push(Post {
-            content: Content {
-                slug: "post".to_string(),
-                title: "Post".to_string(),
-                html: String::new(),
-                frontmatter: Frontmatter::default(),
-                path: PathBuf::from("posts/post/index.html"),
-                template: None,
-                weight: 0,
-                word_count: 0,
-                reading_time: 0,
-                toc: vec![],
-                url: "/posts/post/".to_string(),
-                excerpt: None,
-            },
-            date: make_date(),
-            draft: false,
-            tags: vec![],
-            categories: vec![],
-            taxonomies_map: std::collections::HashMap::new(),
-            redirect_from: vec!["/existing/".to_string()],
-        });
+        let mut site = site();
+        let mut existing = post("post", &[], &[]);
+        existing.redirect_from = vec!["/existing/".to_string()];
+        site.posts.push(existing);
 
         let mut output = SiteOutput::default();
         output.insert_text("existing/index.html", "original".to_string());

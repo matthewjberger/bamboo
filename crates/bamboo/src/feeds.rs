@@ -244,65 +244,23 @@ pub(crate) fn generate_collection_atom(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
+    use crate::test_support::{content, date, post, site};
+    use crate::types::{CollectionItem, Frontmatter};
 
     fn test_site_with_post() -> Site {
-        let date = Utc.from_utc_datetime(
-            &NaiveDate::from_ymd_opt(2024, 6, 15)
-                .unwrap()
-                .and_time(NaiveTime::MIN),
-        );
-        Site {
-            config: SiteConfig {
-                title: "Test Blog".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: Some("A test blog".to_string()),
-                author: Some("Author".to_string()),
-                language: Some("en".to_string()),
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![Post {
-                content: Content {
-                    slug: "hello-world".to_string(),
-                    title: "Hello World".to_string(),
-                    html: "<p>Hello</p>".to_string(),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from("posts/hello-world/index.html"),
-                    template: None,
-                    weight: 0,
-                    word_count: 1,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: "/posts/hello-world/".to_string(),
-                    excerpt: Some("Hello excerpt".to_string()),
-                },
-                date,
-                draft: false,
-                tags: vec!["test".to_string()],
-                categories: vec![],
-                taxonomies_map: HashMap::from([("tags".to_string(), vec!["test".to_string()])]),
-                redirect_from: vec![],
-            }],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        }
+        let mut site = site();
+        site.config.title = "Test Blog".to_string();
+        site.config.description = Some("A test blog".to_string());
+        site.config.author = Some("Author".to_string());
+        site.config.language = Some("en".to_string());
+        let mut hello = post("hello-world", &["test"], &[]);
+        hello.content.title = "Hello World".to_string();
+        hello.content.html = "<p>Hello</p>".to_string();
+        hello.content.excerpt = Some("Hello excerpt".to_string());
+        hello.date = date(2024, 6, 15);
+        site.posts.push(hello);
+        site
     }
-
     #[test]
     fn test_rss_basic_structure() {
         let site = test_site_with_post();
@@ -340,32 +298,20 @@ mod tests {
     }
 
     fn test_collection() -> Collection {
-        let mut frontmatter = Frontmatter::default();
-        frontmatter
+        let mut intro = content("intro", "/docs/intro/");
+        intro.title = "Introduction".to_string();
+        intro.html = "<p>Welcome</p>".to_string();
+        intro.excerpt = Some("Welcome".to_string());
+        intro.frontmatter = Frontmatter::default();
+        intro
+            .frontmatter
             .raw
             .insert("date".to_string(), serde_json::json!("2024-06-15"));
-
         Collection {
             name: "docs".to_string(),
-            items: vec![CollectionItem {
-                content: Content {
-                    slug: "intro".to_string(),
-                    title: "Introduction".to_string(),
-                    html: "<p>Welcome</p>".to_string(),
-                    frontmatter,
-                    path: PathBuf::from("docs/intro/index.html"),
-                    template: None,
-                    weight: 0,
-                    word_count: 1,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: "/docs/intro/".to_string(),
-                    excerpt: Some("Welcome".to_string()),
-                },
-            }],
+            items: vec![CollectionItem { content: intro }],
         }
     }
-
     #[test]
     fn test_collection_rss_structure() {
         let site = test_site_with_post();
@@ -392,24 +338,13 @@ mod tests {
     #[test]
     fn test_collection_rss_without_dates() {
         let site = test_site_with_post();
+        let mut note = content("note-1", "/notes/note-1/");
+        note.title = "Note One".to_string();
+        note.html = "<p>A note</p>".to_string();
+        note.excerpt = Some("A note".to_string());
         let collection = Collection {
             name: "notes".to_string(),
-            items: vec![CollectionItem {
-                content: Content {
-                    slug: "note-1".to_string(),
-                    title: "Note One".to_string(),
-                    html: "<p>A note</p>".to_string(),
-                    frontmatter: Frontmatter::default(),
-                    path: PathBuf::from("notes/note-1/index.html"),
-                    template: None,
-                    weight: 0,
-                    word_count: 2,
-                    reading_time: 1,
-                    toc: vec![],
-                    url: "/notes/note-1/".to_string(),
-                    excerpt: Some("A note".to_string()),
-                },
-            }],
+            items: vec![CollectionItem { content: note }],
         };
         let content = generate_collection_rss(&site, "notes", &collection);
         assert!(content.contains("<title>Note One</title>"));

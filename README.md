@@ -135,6 +135,8 @@ github = "https://github.com/username"
 
 All `[extra]` fields are available in templates as `{{ site.config.extra.github }}`.
 
+For each image in the output, Bamboo makes one variant for each width in `widths` that is smaller than the image, in each format in `formats`. `quality` must be from 1 to 100. Each `<img>` that points to such an image is wrapped in a `<picture>` element with one `<source srcset>` for each format. Variants are encoded only when the output changes, so `bamboo serve` does not encode them again on each rebuild.
+
 ## Content
 
 ### Frontmatter
@@ -188,6 +190,8 @@ Your content here...
 | `math` | bool | all | Enable LaTeX math for this page (when not globally enabled) |
 
 A field from this table with the wrong type stops the build with an error, for example `draft = "yes"` or `weight = 1.5`. `weight` must be a whole number that fits in 32 bits. Other fields are passed to templates as they are. If the name of another field is close to a field in this table, for example `permalnk` or `Title`, the build prints a warning.
+
+A `redirect_from` entry stops the build with an error if it leaves the output directory, uses a reserved Windows name, or names a path that another page already writes.
 
 ### Date from Filename
 

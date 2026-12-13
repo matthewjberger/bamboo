@@ -54,6 +54,8 @@ mod site;
 mod site_data;
 mod sitemap;
 mod taxonomy;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod theme_filters;
 mod theme_render;

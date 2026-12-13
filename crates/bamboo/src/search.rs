@@ -263,34 +263,7 @@ mod tests {
 
     #[test]
     fn test_generate_search_index() {
-        use crate::types::*;
-        use std::collections::HashMap;
-
-        let site = Site {
-            config: SiteConfig {
-                title: "Test".to_string(),
-                base_url: "https://example.com".to_string(),
-                description: None,
-                author: None,
-                language: None,
-                posts_per_page: 10,
-                minify: false,
-                fingerprint: false,
-                images: None,
-                syntax_theme: crate::types::default_syntax_theme(),
-                taxonomies: crate::types::default_taxonomies(),
-                math: false,
-                favicon: None,
-                link_check_ignore: Vec::new(),
-                extra: HashMap::new(),
-            },
-            home: None,
-            pages: vec![],
-            posts: vec![],
-            collections: HashMap::new(),
-            data: HashMap::new(),
-            assets: vec![],
-        };
+        let site = crate::test_support::site();
 
         let content = generate_search_index(&site).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
@@ -298,16 +271,8 @@ mod tests {
 
         let mut site = site;
         site.config.base_url = "https://example.com/blog".to_string();
-        site.pages.push(Page {
-            content: Content {
-                slug: "about".to_string(),
-                title: "About".to_string(),
-                url: "/about-me/".to_string(),
-                ..Content::default()
-            },
-            draft: false,
-            redirect_from: Vec::new(),
-        });
+        site.pages
+            .push(crate::test_support::page("about", "/about-me/"));
         let content = generate_search_index(&site).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_str(&content).unwrap();
         assert_eq!(entries[0]["url"], "https://example.com/blog/about-me/");
