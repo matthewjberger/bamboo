@@ -2,6 +2,7 @@
 //! merge sibling files into the same parent object.
 
 use crate::error::{BambooError, IoContext, Result};
+use crate::parsing::normalize_toml_datetimes;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -49,10 +50,15 @@ pub(crate) fn load_data(input_dir: &Path) -> Result<HashMap<String, Value>> {
         let content = fs::read_to_string(path).io_context("reading data file", path)?;
 
         let value: Value = match extension {
-            "toml" => toml::from_str(&content).map_err(|error| BambooError::TomlParse {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            })?,
+            "toml" => {
+                let mut value =
+                    toml::from_str(&content).map_err(|error| BambooError::TomlParse {
+                        path: path.to_path_buf(),
+                        message: error.to_string(),
+                    })?;
+                normalize_toml_datetimes(&mut value);
+                value
+            }
             "yaml" | "yml" => {
                 serde_yml::from_str(&content).map_err(|error| BambooError::YamlParse {
                     path: path.to_path_buf(),

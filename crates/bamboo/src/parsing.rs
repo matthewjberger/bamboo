@@ -5,7 +5,7 @@
 
 use crate::error::{BambooError, Result};
 use crate::types::{Frontmatter, TocEntry};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -777,14 +777,54 @@ fn parse_toml_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, St
         })?;
 
     let frontmatter_str = &rest[..end_index];
-    let raw: HashMap<String, Value> =
+    let mut raw: HashMap<String, Value> =
         toml::from_str(frontmatter_str).map_err(|error| BambooError::TomlParse {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
+    raw.values_mut().for_each(normalize_toml_datetimes);
 
     let body = &rest[end_index + 3..];
     Ok((Frontmatter { raw }, body.trim().to_string()))
+}
+
+const TOML_DATETIME_KEY: &str = "$__toml_private_datetime";
+
+pub(crate) fn normalize_toml_datetimes(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.len() == 1
+                && let Some(Value::String(text)) = map.get(TOML_DATETIME_KEY)
+            {
+                let text = text.clone();
+                *value = Value::String(text);
+                return;
+            }
+            map.values_mut().for_each(normalize_toml_datetimes);
+        }
+        Value::Array(items) => items.iter_mut().for_each(normalize_toml_datetimes),
+        _ => {}
+    }
+}
+
+pub(crate) fn parse_content_date(text: &str) -> Option<DateTime<Utc>> {
+    let text = text.trim();
+    if let Ok(datetime) = DateTime::parse_from_rfc3339(text) {
+        return Some(datetime.with_timezone(&Utc));
+    }
+    for format in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%.f%z"] {
+        if let Ok(datetime) = DateTime::parse_from_str(text, format) {
+            return Some(datetime.with_timezone(&Utc));
+        }
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(text, format) {
+            return Some(Utc.from_utc_datetime(&naive));
+        }
+    }
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        .map(|date| Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)))
 }
 
 fn parse_yaml_frontmatter(content: &str, path: &Path) -> Result<(Frontmatter, String)> {

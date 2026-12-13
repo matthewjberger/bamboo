@@ -73,7 +73,9 @@ pub enum BambooError {
     },
 
     /// A date frontmatter field or filename prefix couldn't be parsed.
-    #[error("Invalid date format in file: {path}")]
+    #[error(
+        "Invalid date format in file: {path} (use YYYY-MM-DD, YYYY-MM-DD HH:MM:SS, or RFC 3339)"
+    )]
     InvalidDate {
         /// Path of the offending file.
         path: PathBuf,

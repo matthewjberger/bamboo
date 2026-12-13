@@ -4,8 +4,8 @@
 
 use crate::error::{BambooError, IoContext, Result};
 use crate::parsing::{
-    MarkdownRenderer, extract_excerpt, extract_frontmatter, parse_date_from_filename,
-    preprocess_math, reading_time, word_count,
+    MarkdownRenderer, extract_excerpt, extract_frontmatter, parse_content_date,
+    parse_date_from_filename, preprocess_math, reading_time, word_count,
 };
 use crate::search::strip_html_tags;
 use crate::shortcodes::ShortcodeProcessor;
@@ -14,7 +14,6 @@ use crate::site_refs::build_ref_registry;
 use crate::types::{
     Collection, CollectionItem, Content, Page, Post, Site, SiteConfig, TaxonomyDefinition,
 };
-use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs;
@@ -508,29 +507,31 @@ impl SiteBuilder {
 
         let filename = path.file_name().unwrap().to_string_lossy();
 
-        let (date_str, slug) = if let Some((date, slug)) = parse_date_from_filename(&filename) {
-            (Some(date), slug)
+        let (date_text, slug) = if let Some((date, slug)) = parse_date_from_filename(&filename) {
+            (date, slug)
         } else {
             let slug = filename
                 .strip_suffix(".md")
                 .unwrap_or(&filename)
                 .to_string();
-            (frontmatter.get_string("date"), slug)
+            if !frontmatter.raw.contains_key("date") {
+                return Err(BambooError::MissingField {
+                    field: "date".to_string(),
+                    path: path.to_path_buf(),
+                });
+            }
+            let date_text =
+                frontmatter
+                    .get_string("date")
+                    .ok_or_else(|| BambooError::InvalidDate {
+                        path: path.to_path_buf(),
+                    })?;
+            (date_text, slug)
         };
 
-        let date = if let Some(date_str) = date_str {
-            let naive = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").map_err(|_| {
-                BambooError::InvalidDate {
-                    path: path.to_path_buf(),
-                }
-            })?;
-            Utc.from_utc_datetime(&naive.and_time(NaiveTime::MIN))
-        } else {
-            return Err(BambooError::MissingField {
-                field: "date".to_string(),
-                path: path.to_path_buf(),
-            });
-        };
+        let date = parse_content_date(&date_text).ok_or_else(|| BambooError::InvalidDate {
+            path: path.to_path_buf(),
+        })?;
 
         let title = frontmatter
             .get_string("title")
@@ -1001,6 +1002,65 @@ url = "/"
 
         assert_eq!(site.posts[0].content.slug, "newer");
         assert_eq!(site.posts[1].content.slug, "hello");
+    }
+
+    fn post_date_after_build(frontmatter_date_line: &str) -> Result<Site> {
+        let dir = create_test_site();
+        fs::write(
+            dir.path().join("content/posts/undated.md"),
+            format!("+++\ntitle = \"Undated\"\n{frontmatter_date_line}\n+++\n\nBody"),
+        )
+        .unwrap();
+        let mut builder = SiteBuilder::new(dir.path());
+        builder.build()
+    }
+
+    fn undated_post(site: &Site) -> &Post {
+        site.posts
+            .iter()
+            .find(|post| post.content.slug == "undated")
+            .unwrap()
+    }
+
+    #[test]
+    fn test_post_unquoted_toml_date() {
+        let site = post_date_after_build("date = 2024-05-01").unwrap();
+        let post = undated_post(&site);
+        assert_eq!(post.date.to_rfc3339(), "2024-05-01T00:00:00+00:00");
+        assert_eq!(
+            post.content.frontmatter.get_string("date").as_deref(),
+            Some("2024-05-01")
+        );
+    }
+
+    #[test]
+    fn test_post_toml_datetime_with_offset() {
+        let site = post_date_after_build("date = 2024-05-01T10:30:00+02:00").unwrap();
+        assert_eq!(
+            undated_post(&site).date.to_rfc3339(),
+            "2024-05-01T08:30:00+00:00"
+        );
+    }
+
+    #[test]
+    fn test_post_quoted_datetime_string() {
+        let site = post_date_after_build("date = \"2024-05-01 10:30:00\"").unwrap();
+        assert_eq!(
+            undated_post(&site).date.to_rfc3339(),
+            "2024-05-01T10:30:00+00:00"
+        );
+    }
+
+    #[test]
+    fn test_post_invalid_date_reports_invalid_date() {
+        let result = post_date_after_build("date = \"May first\"");
+        assert!(matches!(result, Err(BambooError::InvalidDate { .. })));
+    }
+
+    #[test]
+    fn test_post_missing_date_reports_missing_field() {
+        let result = post_date_after_build("");
+        assert!(matches!(result, Err(BambooError::MissingField { .. })));
     }
 
     #[test]

@@ -176,7 +176,7 @@ Your content here...
 | Field | Type | Applies to | Description |
 |-------|------|------------|-------------|
 | `title` | string | all | Page/post title (defaults to filename) |
-| `date` | date | posts | Publication date (or parsed from filename) |
+| `date` | date | posts | Publication date (or parsed from filename). Accepts `2024-01-15`, `2024-01-15 10:30:00`, RFC 3339, or an unquoted TOML date or datetime. Times without an offset are UTC |
 | `draft` | bool | all | Exclude from build unless `--drafts` flag |
 | `tags` | array | posts | Post tags for tag pages |
 | `categories` | array | posts | Post categories for category pages |

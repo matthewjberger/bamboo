@@ -306,6 +306,14 @@ impl Frontmatter {
             .and_then(|value| value.as_str().map(String::from))
     }
 
+    /// Fetches a date frontmatter field. Accepts a TOML date or datetime, an
+    /// RFC 3339 string, `YYYY-MM-DD HH:MM:SS`, or `YYYY-MM-DD`. Values without
+    /// an offset are read as UTC.
+    pub(crate) fn get_date(&self, key: &str) -> Option<DateTime<Utc>> {
+        self.get_string(key)
+            .and_then(|text| crate::parsing::parse_content_date(&text))
+    }
+
     /// Fetches a boolean frontmatter field.
     pub fn get_bool(&self, key: &str) -> Option<bool> {
         self.raw.get(key).and_then(|value| value.as_bool())

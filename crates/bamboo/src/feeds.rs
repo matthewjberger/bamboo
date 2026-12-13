@@ -145,13 +145,7 @@ pub fn generate_collection_rss(
             escape(&description),
         );
 
-        if let Some(date_str) = item.content.frontmatter.get_string("date")
-            && let Ok(naive) = chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d")
-        {
-            let datetime = chrono::TimeZone::from_utc_datetime(
-                &chrono::Utc,
-                &naive.and_time(chrono::NaiveTime::MIN),
-            );
+        if let Some(datetime) = item.content.frontmatter.get_date("date") {
             let pub_date = datetime.format("%a, %d %b %Y %H:%M:%S +0000").to_string();
             item_xml.push_str(&format!("      <pubDate>{}</pubDate>\n", pub_date));
         }
@@ -202,16 +196,9 @@ pub fn generate_collection_atom(
     let updated = collection
         .items
         .iter()
-        .filter_map(|item| item.content.frontmatter.get_string("date"))
-        .filter_map(|date_str| chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").ok())
+        .filter_map(|item| item.content.frontmatter.get_date("date"))
         .max()
-        .map(|date| {
-            chrono::TimeZone::from_utc_datetime(
-                &chrono::Utc,
-                &date.and_time(chrono::NaiveTime::MIN),
-            )
-            .to_rfc3339()
-        })
+        .map(|date| date.to_rfc3339())
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
 
     let mut entries = String::new();
@@ -221,15 +208,8 @@ pub fn generate_collection_atom(
         let entry_updated = item
             .content
             .frontmatter
-            .get_string("date")
-            .and_then(|date_str| chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").ok())
-            .map(|date| {
-                chrono::TimeZone::from_utc_datetime(
-                    &chrono::Utc,
-                    &date.and_time(chrono::NaiveTime::MIN),
-                )
-                .to_rfc3339()
-            })
+            .get_date("date")
+            .map(|date| date.to_rfc3339())
             .unwrap_or_else(|| updated.clone());
 
         entries.push_str(&format!(
